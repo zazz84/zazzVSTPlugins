@@ -27,11 +27,13 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (Spec
 	m_highPassFilterSlider	(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::HighPassFilter], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::HighPassFilter], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::HighPassFilter]),
 	m_frequencyShiftSlider	(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::FrequencyShift], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::FrequencyShift], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::FrequencyShift]),
 	m_resolutionSlider		(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::Resolution], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Resolution], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Resolution]),
+	m_blendSlider			(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::Blend], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Blend], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Blend]),
 	m_ammountSlider			(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::Ammount], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Ammount], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Ammount]),
 	m_volumeSlider			(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::Volume], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Volume], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Volume]),
-	m_sourceSpectrumButton(vts, "Learn Source"),
+	m_sourceSpectrumButton1(vts, "Learn Source A", "Learn Source"),
+	m_sourceSpectrumButton2(vts, "Learn Source B"),
 	m_targetSpectrumButton(vts, "Learn Target"),
-	m_spectrumGroupLabel("Source + Target"),
+	m_spectrumGroupLabel("Source A + Source B + Target"),
 	m_spectrumDiffGroupLabel("Filter Curve"),
 	m_pluginLabel("zazz::SpectrumMatchFFT")
 {	
@@ -48,16 +50,41 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (Spec
 	addAndMakeVisible(m_highPassFilterSlider);
 	addAndMakeVisible(m_frequencyShiftSlider);
 	addAndMakeVisible(m_resolutionSlider);
+	addAndMakeVisible(m_blendSlider);
 	addAndMakeVisible(m_ammountSlider);
 	addAndMakeVisible(m_volumeSlider);
 
-	addAndMakeVisible(m_sourceSpectrumButton);
+	addAndMakeVisible(m_sourceSpectrumButton1);
+	addAndMakeVisible(m_sourceSpectrumButton2);
 	addAndMakeVisible(m_targetSpectrumButton);
 
-	m_sourceSpectrumButton.setBorder(10);
+	m_sourceSpectrumButton1.setBorder(10);
+	m_sourceSpectrumButton2.setBorder(10);
 	m_targetSpectrumButton.setBorder(10);
 
-	/*m_sourceSpectrumButton.m_textButton.onClick = [this]
+	// TODO: Add logic to toggle buttons and ensure only one is active at a time
+	m_sourceSpectrumButton1.getTextButton().onClick = [this]
+	{
+		//m_sourceSpectrumButton1.getTextButton().setToggleState(true, juce::NotificationType::dontSendNotification);
+		m_sourceSpectrumButton2.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		m_targetSpectrumButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+	};
+
+	m_sourceSpectrumButton2.getTextButton().onClick = [this]
+	{
+		m_sourceSpectrumButton1.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		//m_sourceSpectrumButton2.getTextButton().setToggleState(true, juce::NotificationType::dontSendNotification);
+		m_targetSpectrumButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+	};
+
+	m_targetSpectrumButton.getTextButton().onClick = [this]
+	{
+		m_sourceSpectrumButton1.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		m_sourceSpectrumButton2.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		//m_targetSpectrumButton.getTextButton().setToggleState(true, juce::NotificationType::dontSendNotification);
+	};
+
+	/*m_sourceSpectrumButton1.m_textButton.onClick = [this]
 	{
 
 	};
@@ -102,19 +129,25 @@ SpectrumMatchFFTAudioProcessorEditor::~SpectrumMatchFFTAudioProcessorEditor()
 //==============================================================================
 void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 {
-	auto& sourceSpectrum = audioProcessor.getSourceSpectrum();
-	if (!sourceSpectrum.empty())
+	auto& sourceSpectrum1 = audioProcessor.getSourceSpectrum1();
+	if (!sourceSpectrum1.empty())
 	{	
-		m_sourceTargetSpectrumCurveComponent.setSpectrum(sourceSpectrum, false);
+		m_sourceTargetSpectrumCurveComponent.setSpectrum(sourceSpectrum1, TrippleSpectrumCurveComponent::SpectrumIndex::SourceSpectrum1);
+	}
+
+	auto& sourceSpectrum2 = audioProcessor.getSourceSpectrum2();
+	if (!sourceSpectrum2.empty())
+	{
+		m_sourceTargetSpectrumCurveComponent.setSpectrum(sourceSpectrum2, TrippleSpectrumCurveComponent::SpectrumIndex::SourceSpectrum2);
 	}
 
 	auto& targetSpectrum = audioProcessor.getTargetSpectrum();
 	if (!targetSpectrum.empty())
 	{
-		m_sourceTargetSpectrumCurveComponent.setSpectrum(targetSpectrum, true);
+		m_sourceTargetSpectrumCurveComponent.setSpectrum(targetSpectrum, TrippleSpectrumCurveComponent::SpectrumIndex::TargetSpectrum);
 	}
 
-	if (!sourceSpectrum.empty() && !targetSpectrum.empty())
+	if (!sourceSpectrum1.empty() && !targetSpectrum.empty())
 	{
 		m_filterSpectrumComponent.setSpectrum(audioProcessor.getFilterSpectrum());
 	}
@@ -131,6 +164,7 @@ void SpectrumMatchFFTAudioProcessorEditor::resized()
 	const int height = getHeight();
 
 	const int pixelSize = width / CANVAS_WIDTH;
+	const int pixelSizeHalf = pixelSize / 2;
 	const int pixelSize2 = pixelSize + pixelSize;
 	const int pixelSize3 = pixelSize2 + pixelSize;
 	const int pixelSize4 = pixelSize3 + pixelSize;
@@ -149,10 +183,12 @@ void SpectrumMatchFFTAudioProcessorEditor::resized()
 	m_highPassFilterSlider.setSize(pixelSize3, pixelSize4);
 	m_frequencyShiftSlider.setSize(pixelSize3, pixelSize4);
 	m_resolutionSlider.setSize(pixelSize3, pixelSize4);
+	m_blendSlider.setSize(pixelSize3, pixelSize4);
 	m_ammountSlider.setSize(pixelSize3, pixelSize4);
 	m_volumeSlider.setSize(pixelSize3, pixelSize4);
 
-	m_sourceSpectrumButton.setSize(pixelSize3, pixelSize);
+	m_sourceSpectrumButton1.setSize(pixelSize3, pixelSize);
+	m_sourceSpectrumButton2.setSize(pixelSize3, pixelSize);
 	m_targetSpectrumButton.setSize(pixelSize3, pixelSize);
 
 	//Set position
@@ -173,6 +209,7 @@ void SpectrumMatchFFTAudioProcessorEditor::resized()
 	const int column6 = column5 + pixelSize3;
 	const int column7 = column6 + pixelSize3;
 	const int column8 = column7 + pixelSize3;
+	const int column9 = column8 + pixelSize3;
 
 	m_pluginLabel.setTopLeftPosition(column1, row1);
 
@@ -184,13 +221,15 @@ void SpectrumMatchFFTAudioProcessorEditor::resized()
 
 	m_filterSpectrumComponent.setTopLeftPosition(column2, row5);
 
-	m_sourceSpectrumButton.setTopLeftPosition	(column2, row7 + pixelSize);
-	m_targetSpectrumButton.setTopLeftPosition	(column2, row7 + pixelSize2);
+	m_sourceSpectrumButton1.setTopLeftPosition	(column2, row7 + pixelSizeHalf);
+	m_sourceSpectrumButton2.setTopLeftPosition	(column2, row7 + pixelSize + pixelSizeHalf);
+	m_targetSpectrumButton.setTopLeftPosition	(column2, row7 + pixelSize2 + pixelSizeHalf);
 
 	m_highPassFilterSlider.setTopLeftPosition	(column3, row7);
 	m_lowPassFilterSlider.setTopLeftPosition	(column4, row7);
 	m_frequencyShiftSlider.setTopLeftPosition	(column5, row7);
 	m_resolutionSlider.setTopLeftPosition		(column6, row7);
-	m_ammountSlider.setTopLeftPosition			(column7, row7);
-	m_volumeSlider.setTopLeftPosition			(column8, row7);
+	m_blendSlider.setTopLeftPosition			(column7, row7);
+	m_ammountSlider.setTopLeftPosition			(column8, row7);
+	m_volumeSlider.setTopLeftPosition			(column9, row7);
 }

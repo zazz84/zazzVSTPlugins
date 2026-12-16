@@ -25,9 +25,14 @@ namespace zazzGUI
 			m_audioBuffer = buffer;
 			m_leftSampleIndex = 0;
 			m_rightSampleIndex = buffer.getNumSamples();
-			
+
 			computeSpectrogram();
 			updateSpectrogramImage();
+		}
+
+		bool isBufferTooShort() const
+		{
+			return m_audioBuffer.getNumSamples() < FFT_SIZE;
 		}
 
 		void setSampleRate(const int sampleRate)
@@ -186,6 +191,9 @@ namespace zazzGUI
 			float maxMagnitudeLocal = 0.0f;
 
 			// First pass: map to display range and find maximum magnitude
+			// TODO: Solve better m_spectrogram.data overflow and display spectrogram for longer samples. Currently, we limit the number of time bins to NUM_TIME_BINS, which may not be enough for longer audio buffers.
+			numTimeBins = std::min(numTimeBins, NUM_TIME_BINS);
+			
 			for (int timeIdx = 0; timeIdx < numTimeBins; ++timeIdx)
 			{
 				for (int freqIdx = 0; freqIdx < NUM_FREQUENCY_BINS; ++freqIdx)
@@ -297,6 +305,20 @@ namespace zazzGUI
 
 		void paint(juce::Graphics& g) override
 		{
+			// Check if buffer is too short to display spectrogram
+			if (isBufferTooShort())
+			{
+				g.fillAll(juce::Colours::black);
+				g.setColour(juce::Colours::white);
+				g.setFont(14.0f);
+				const int pixelSize = getHeight() / 11;
+				const int spectrogramHeight = getHeight() - pixelSize;
+				g.drawText("Input buffer is too short to display spectrogram",
+					0, pixelSize, getWidth(), spectrogramHeight,
+					juce::Justification::centred);
+				return;
+			}
+
 			// Draw cached spectrogram image (only for Spectrogram and DominantFrequency modes)
 			if (!m_spectrogramImage.isNull())
 			{

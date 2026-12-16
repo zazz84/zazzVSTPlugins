@@ -1,9 +1,9 @@
 #pragma once
 
 #include <cmath>
+#include <array>
 
 #include <JuceHeader.h>
-#include "../../../zazzVSTPlugins/Shared/Dynamics/SimpleCompressor.h"
 
 //==============================================================================
 class SimpleCompressorAudioProcessor  : public juce::AudioProcessor
@@ -17,8 +17,18 @@ public:
     SimpleCompressorAudioProcessor();
     ~SimpleCompressorAudioProcessor() override;
 
-	static const std::string paramsNames[];
-	static const std::string paramsUnitNames[];
+    enum Parameters
+    {
+        Threshold,
+        Attack,
+        Release,
+        Volume,
+        COUNT
+    };
+    
+    static const int N_CHANNELS = 8;
+    
+    static const zazzGUI::RotarySlider::ParameterDescription m_parametersDescritpion[];
 
     //==============================================================================
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -58,13 +68,44 @@ public:
 
 	APVTS apvts{ *this, nullptr, "Parameters", createParameterLayout() };
 
-private:	
-	SimpleCompressor m_compressor[2];
+    float getGainReduction()
+    {
+        const float gainReduction = juce::Decibels::gainToDecibels(m_compressionMultiplier);
+        m_compressionMultiplier = 1.0f;
+        return fabsf(gainReduction);
+    }
 
-	std::atomic<float>* thresholdParameter = nullptr;
-	std::atomic<float>* attackParameter = nullptr;
-	std::atomic<float>* releaseParameter = nullptr;
-	std::atomic<float>* volumeParameter = nullptr;
+    void isEditorOpen(bool isOpen) { m_editorIsOpen.store(isOpen); }
+
+private:
+    //==============================================================================
+    float getParameterValue(const Parameters parameter) { return m_parameterValues[static_cast<size_t>(parameter)]; };
+    bool loadParameters() noexcept
+    {
+        bool changed = false;
+
+        for (int i = 0; i < Parameters::COUNT; i++)
+        {
+            float newValue = m_parameters[i]->load();
+
+            if (fabsf(newValue - m_parameterValues[i]) > 1e-6f)
+            {
+                m_parameterValues[i] = newValue;
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
+    //==============================================================================
+
+	zazzDSP::SimpleCompressor m_compressor[N_CHANNELS];
+
+    std::array<float, Parameters::COUNT> m_parameterValues;
+    std::array<std::atomic<float>*, Parameters::COUNT> m_parameters;
+	float m_compressionMultiplier = 1.0f;
+    std::atomic<bool> m_editorIsOpen { false };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SimpleCompressorAudioProcessor)
 };

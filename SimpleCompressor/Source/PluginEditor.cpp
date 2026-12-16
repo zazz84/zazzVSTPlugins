@@ -2,52 +2,102 @@
 #include "PluginEditor.h"
 
 //==============================================================================
-const juce::Colour ZazzLookAndFeel::LIGHT_COLOUR  = juce::Colour::fromHSV(0.75f, 0.25f, 0.6f, 1.0f);
-const juce::Colour ZazzLookAndFeel::MEDIUM_COLOUR = juce::Colour::fromHSV(0.75f, 0.25f, 0.5f, 1.0f);
-const juce::Colour ZazzLookAndFeel::DARK_COLOUR   = juce::Colour::fromHSV(0.75f, 0.25f, 0.4f, 1.0f);
-
-const int SimpleCompressorAudioProcessorEditor::SLIDERS[] = { 4 };
-const int SimpleCompressorAudioProcessorEditor::COLUMN_OFFSET[] = { 0 };
-
-//==============================================================================
 SimpleCompressorAudioProcessorEditor::SimpleCompressorAudioProcessorEditor (SimpleCompressorAudioProcessor& p, juce::AudioProcessorValueTreeState& vts)
-    : AudioProcessorEditor (&p), audioProcessor (p), valueTreeState(vts)
+    : AudioProcessorEditor(&p),
+	audioProcessor(p),
+	valueTreeState(vts),
+	m_thresholdSlider(vts, SimpleCompressorAudioProcessor::m_parametersDescritpion[SimpleCompressorAudioProcessor::Parameters::Threshold]),
+	m_attackSlider(vts, SimpleCompressorAudioProcessor::m_parametersDescritpion[SimpleCompressorAudioProcessor::Parameters::Attack]),
+	m_releaseSlider(vts, SimpleCompressorAudioProcessor::m_parametersDescritpion[SimpleCompressorAudioProcessor::Parameters::Release]),
+	m_volumeSlider(vts, SimpleCompressorAudioProcessor::m_parametersDescritpion[SimpleCompressorAudioProcessor::Parameters::Volume]),
+	m_pluginLabel("zazz::SimpleCompressor")
 {	
-	// Plugin name
-	m_pluginName.setText("Simple Compressor", juce::dontSendNotification);
-	m_pluginName.setFont(juce::Font(ZazzLookAndFeel::NAME_FONT_SIZE));
-	m_pluginName.setJustificationType(juce::Justification::centred);
-	addAndMakeVisible(m_pluginName);
-	
-	// Lables and sliders
-	for (int i = 0; i < N_SLIDERS; i++)
+	addAndMakeVisible(m_pluginLabel);
+
+	addAndMakeVisible(m_thresholdSlider);
+	addAndMakeVisible(m_attackSlider);
+	addAndMakeVisible(m_releaseSlider);
+	addAndMakeVisible(m_volumeSlider);
+
+	addAndMakeVisible(m_gainReductionMeter);
+
+	setResizable(true, true);
+
+	const int canvasWidth = CANVAS_WIDTH * 30;
+	const int canvasHeight = CANVAS_HEIGHT * 30;
+
+	setSize(canvasWidth, canvasHeight);
+
+	if (auto* constrainer = getConstrainer())
 	{
-		auto& label = m_labels[i];
-		auto& slider = m_sliders[i];
-		const std::string text = SimpleCompressorAudioProcessor::paramsNames[i];
-		const std::string unit = SimpleCompressorAudioProcessor::paramsUnitNames[i];
+		constexpr int minScale = 50;		// percentage
+		constexpr int maxScale = 200;		// percentage
 
-		createSliderWithLabel(slider, label, text, unit);
-		addAndMakeVisible(label);
-		addAndMakeVisible(slider);
-
-		m_sliderAttachment[i].reset(new SliderAttachment(valueTreeState, text, slider));
+		constrainer->setFixedAspectRatio((double)canvasWidth / (double)canvasHeight);
+		constrainer->setSizeLimits(minScale * canvasWidth / 100, minScale * canvasHeight / 100, maxScale * canvasWidth / 100, maxScale * canvasHeight / 100);
 	}
 
-	createCanvas(*this, SLIDERS, N_ROWS);;
+	startTimerHz(30);
+	m_gainReductionMeter.setGainReductionMinMax(0.0f, 16.0f);
+	audioProcessor.isEditorOpen(true);
 }
 
 SimpleCompressorAudioProcessorEditor::~SimpleCompressorAudioProcessorEditor()
 {
+	audioProcessor.isEditorOpen(false);
+	stopTimer();
 }
 
 //==============================================================================
+void SimpleCompressorAudioProcessorEditor::timerCallback()
+{
+	m_gainReductionMeter.setGainReduction(audioProcessor.getGainReduction());
+	m_gainReductionMeter.repaint();
+}
+
 void SimpleCompressorAudioProcessorEditor::paint (juce::Graphics& g)
 {
-	g.fillAll(ZazzLookAndFeel::LIGHT_COLOUR);
+	g.fillAll(zazzGUI::Colors::darkColor);
 }
 
 void SimpleCompressorAudioProcessorEditor::resized()
 {
-	resize(*this, m_sliders, m_labels, SLIDERS, COLUMN_OFFSET, N_ROWS, m_pluginName);
+	const int width = getWidth();
+	//const int height = getHeight();
+
+	const int pixelSize = width / CANVAS_WIDTH;
+	const int pixelSize2 = pixelSize + pixelSize;
+	const int pixelSize3 = pixelSize2 + pixelSize;
+	const int pixelSize4 = pixelSize3 + pixelSize;
+
+	// Set size
+	m_pluginLabel.setSize(width, pixelSize2);
+
+	m_thresholdSlider.setSize(pixelSize3, pixelSize4);
+	m_attackSlider.setSize(pixelSize3, pixelSize4);
+	m_releaseSlider.setSize(pixelSize3, pixelSize4);
+	m_volumeSlider.setSize(pixelSize3, pixelSize4);
+
+	m_gainReductionMeter.setSize(pixelSize2, pixelSize4 + pixelSize4);
+
+	//Set position
+	const int row1 = 0;
+	const int row2 = row1 + pixelSize2;
+	const int row3 = row2 + pixelSize4;
+
+	const int column1 = 0;
+	const int column2 = column1 + pixelSize;
+	const int column3 = column2 + pixelSize;
+	const int column4 = column3 + pixelSize3;
+	const int column5 = column4 + pixelSize;
+	const int column6 = column5 + pixelSize3;
+
+	m_pluginLabel.setTopLeftPosition(column1, row1);
+
+	m_thresholdSlider.setTopLeftPosition(column3, row2);
+	m_volumeSlider.setTopLeftPosition(column4, row2);
+	m_attackSlider.setTopLeftPosition(column3, row3);
+	m_releaseSlider.setTopLeftPosition(column4, row3);
+
+	m_gainReductionMeter.setTopLeftPosition(column6, row2);
 }

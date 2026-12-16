@@ -33,7 +33,7 @@ public:
     SpectrumMatchFFTAudioProcessorEditor (SpectrumMatchFFTAudioProcessor&, juce::AudioProcessorValueTreeState&);
     ~SpectrumMatchFFTAudioProcessorEditor() override;
 
-	static const int CANVAS_WIDTH = 1 + 21 + 1;
+	static const int CANVAS_WIDTH = 1 + 24 + 1;
 	static const int CANVAS_HEIGHT = 2 + 1 + 5 + 1 + 5 + 1 + 4 + 1;
 	
 	//==============================================================================
@@ -54,17 +54,19 @@ protected:
 	GroupLabelComponent m_spectrumGroupLabel;
 	GroupLabelComponent m_spectrumDiffGroupLabel;
 
-	DualSpectrumCurveComponent m_sourceTargetSpectrumCurveComponent;
+	TrippleSpectrumCurveComponent m_sourceTargetSpectrumCurveComponent;
 	SingleSpectrumCurveComponent m_filterSpectrumComponent;
 
 	ModernRotarySlider m_lowPassFilterSlider;
 	ModernRotarySlider m_highPassFilterSlider;
 	ModernRotarySlider m_frequencyShiftSlider;
 	ModernRotarySlider m_resolutionSlider;
+	ModernRotarySlider m_blendSlider;
 	ModernRotarySlider m_ammountSlider;
 	ModernRotarySlider m_volumeSlider;
 
-	ModernTextButton m_sourceSpectrumButton;
+	ModernTextButton m_sourceSpectrumButton1;
+	ModernTextButton m_sourceSpectrumButton2;
 	ModernTextButton m_targetSpectrumButton;
 
 	juce::Colour darkColor = juce::Colour::fromRGB(40, 42, 46);

@@ -20,9 +20,9 @@
 
 //==============================================================================
 
-const std::string SpectrumMatchFFTAudioProcessor::paramsNames[] = { "LP", "HP", "Shift", "Resolution", "Ammount", "Volume" };
-const std::string SpectrumMatchFFTAudioProcessor::labelNames[] = { "LP", "HP", "Shift", "Resolution", "Ammount", "Volume" };
-const std::string SpectrumMatchFFTAudioProcessor::paramsUnitNames[] = { " Hz", "Hz", "", " st", " %", " dB" };
+const std::string SpectrumMatchFFTAudioProcessor::paramsNames[] = { "LP", "HP", "Shift", "Resolution", "Blend", "Ammount", "Volume" };
+const std::string SpectrumMatchFFTAudioProcessor::labelNames[] = { "LP", "HP", "Shift", "Resolution", "Blend", "Ammount", "Volume" };
+const std::string SpectrumMatchFFTAudioProcessor::paramsUnitNames[] = { " Hz", "Hz", "", " st", "", " %", " dB" };
 
 //==============================================================================
 SpectrumMatchFFTAudioProcessor::SpectrumMatchFFTAudioProcessor()
@@ -42,7 +42,8 @@ SpectrumMatchFFTAudioProcessor::SpectrumMatchFFTAudioProcessor()
         m_parameters[i] = apvts.getRawParameterValue(paramsNames[i]);
     }
 
-	m_sourceSpectrumButton = static_cast<juce::AudioParameterBool*>(apvts.getParameter("Learn Source"));
+	m_sourceSpectrumButton1 = static_cast<juce::AudioParameterBool*>(apvts.getParameter("Learn Source"));
+	m_sourceSpectrumButton2 = static_cast<juce::AudioParameterBool*>(apvts.getParameter("Learn Source B"));
 	m_targetSpectrumButton = static_cast<juce::AudioParameterBool*>(apvts.getParameter("Learn Target"));
 }
 
@@ -115,12 +116,15 @@ void SpectrumMatchFFTAudioProcessor::changeProgramName (int index, const juce::S
 //==============================================================================
 void SpectrumMatchFFTAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-	setLatencySamples(m_spectrumDetect[0].getLatencyInSamples());
+	setLatencySamples(m_spectrumDetectSource1[0].getLatencyInSamples());
 
 	const int sr = (int)sampleRate;
 
-	m_spectrumDetect[0].reset();
-	m_spectrumDetect[1].reset();
+	m_spectrumDetectSource1[0].reset();
+	m_spectrumDetectSource1[1].reset();
+
+	m_spectrumDetectSource2[0].reset();
+	m_spectrumDetectSource2[1].reset();
 
 	m_spectrumDetectTarget[0].reset();
 	m_spectrumDetectTarget[1].reset();
@@ -131,7 +135,8 @@ void SpectrumMatchFFTAudioProcessor::prepareToPlay (double sampleRate, int sampl
 	m_spectrumApply[0].init(sr);
 	m_spectrumApply[1].init(sr);
 
-	loadSourceSpectrum();
+	loadSourceSpectrum1();
+	loadSourceSpectrum2();
 	loadTargetSpectrum();
 
 	// Get all parameters
@@ -141,17 +146,21 @@ void SpectrumMatchFFTAudioProcessor::prepareToPlay (double sampleRate, int sampl
 	}
 
 	// Calculate runtime spectrums
-	if (!m_sourceSpectrum.empty())
+	if (!m_sourceSpectrum1.empty())
 	{
-		updateSourceSpectrum(m_parametersValues[Parameters::FrequencyShift], m_parametersValues[Parameters::Resolution]);
+		updateSourceSpectrum1(m_parametersValues[Parameters::FrequencyShift], m_parametersValues[Parameters::Resolution]);
+	}
+	if (!m_sourceSpectrum2.empty())
+	{
+		updateSourceSpectrum2(m_parametersValues[Parameters::FrequencyShift], m_parametersValues[Parameters::Resolution]);
 	}
 	if (!m_targetSpectrum.empty())
 	{
 		updateTargetSpectrum(m_parametersValues[Parameters::Resolution]);
 	}
-	if (!m_sourceSpectrumRuntime.empty() && !m_targetSpectrumRuntime.empty())
+	if (!m_sourceSpectrum1Runtime.empty() && !m_targetSpectrumRuntime.empty())
 	{
-		updateFilterSpectrum(m_parametersValues[Parameters::Ammount], m_parametersValues[Parameters::HighPassFilter], m_parametersValues[Parameters::LowPassFilter]);
+		updateFilterSpectrum(m_parametersValues[Parameters::Ammount], m_parametersValues[Parameters::HighPassFilter], m_parametersValues[Parameters::LowPassFilter], 0.01f * m_parametersValues[Parameters::Blend]);
 	}
 }
 
@@ -202,19 +211,20 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 	// Mics constants
 	const auto channels = getTotalNumOutputChannels();
 	const auto samples = buffer.getNumSamples();
-	bool sourceSpectrumCahnged = false;
+	bool sourceSpectrum1Cahnged = false;
+	bool sourceSpectrum2Cahnged = false;
 	bool targetSpectrumChanged = false;
 
 	//==============================================================================
-	// Learn source spectrum
-	const bool learnSource = m_sourceSpectrumButton->get();
-	if (learnSource)
+	// Learn source spectrum 1
+	const bool learnSource1 = m_sourceSpectrumButton1->get();
+	if (learnSource1)
 	{
 		for (int channel = 0; channel < channels; channel++)
 		{
 			// Channel pointer
 			auto* channelBuffer = buffer.getWritePointer(channel);
-			auto& spectrumDetect = m_spectrumDetect[channel];
+			auto& spectrumDetect = m_spectrumDetectSource1[channel];
 
 			for (int sample = 0; sample < samples; sample++)
 			{
@@ -223,15 +233,43 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 		}
 	}
 
-	if (learnSource == false && m_learnSourceLast == true)
+	if (learnSource1 == false && m_learnSource1Last == true)
 	{
-		storeSourceSpectrum();
-		loadSourceSpectrum();
+		storeSourceSpectrum1();
+		loadSourceSpectrum1();
 
-		sourceSpectrumCahnged = true;
+		sourceSpectrum1Cahnged = true;
 	}
 
-	m_learnSourceLast = learnSource;
+	m_learnSource1Last = learnSource1;
+
+	//==============================================================================
+	// Learn source spectrum 2
+	const bool learnSource2 = m_sourceSpectrumButton2->get();
+	if (learnSource2)
+	{
+		for (int channel = 0; channel < channels; channel++)
+		{
+			// Channel pointer
+			auto* channelBuffer = buffer.getWritePointer(channel);
+			auto& spectrumDetect = m_spectrumDetectSource2[channel];
+
+			for (int sample = 0; sample < samples; sample++)
+			{
+				spectrumDetect.processSample(channelBuffer[sample], false);
+			}
+		}
+	}
+
+	if (learnSource2 == false && m_learnSource2Last == true)
+	{
+		storeSourceSpectrum2();
+		loadSourceSpectrum2();
+
+		sourceSpectrum2Cahnged = true;
+	}
+
+	m_learnSource2Last = learnSource2;
 		
 	//==============================================================================
 	// Learn target spectrum
@@ -264,14 +302,24 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 
 	//==============================================================================
 	// Prepare runtime spectrums
-	if (!m_sourceSpectrum.empty() &&
+	if (!m_sourceSpectrum1.empty() &&
 		(parametersValues[Parameters::FrequencyShift] != m_parametersValues[Parameters::FrequencyShift] ||
 		parametersValues[Parameters::Resolution] != m_parametersValues[Parameters::Resolution]) ||
-		sourceSpectrumCahnged)
+		sourceSpectrum1Cahnged)
 	{
-		updateSourceSpectrum(parametersValues[Parameters::FrequencyShift], parametersValues[Parameters::Resolution]);
+		updateSourceSpectrum1(parametersValues[Parameters::FrequencyShift], parametersValues[Parameters::Resolution]);
 		
-		sourceSpectrumCahnged = true;
+		sourceSpectrum1Cahnged = true;
+	}
+
+	if (!m_sourceSpectrum2.empty() &&
+		(parametersValues[Parameters::FrequencyShift] != m_parametersValues[Parameters::FrequencyShift] ||
+			parametersValues[Parameters::Resolution] != m_parametersValues[Parameters::Resolution]) ||
+		sourceSpectrum2Cahnged)
+	{
+		updateSourceSpectrum2(parametersValues[Parameters::FrequencyShift], parametersValues[Parameters::Resolution]);
+
+		sourceSpectrum2Cahnged = true;
 	}
 
 	if (!m_targetSpectrum.empty() &&
@@ -283,15 +331,17 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 		targetSpectrumChanged = true;
 	}
 
-	if (!m_sourceSpectrumRuntime.empty() &&
+	if (!m_sourceSpectrum1Runtime.empty() &&
 		!m_targetSpectrumRuntime.empty() &&
 		(parametersValues[Parameters::Ammount] != m_parametersValues[Parameters::Ammount] ||
+		parametersValues[Parameters::Blend] != m_parametersValues[Parameters::Blend] ||
 		parametersValues[Parameters::HighPassFilter] != m_parametersValues[Parameters::HighPassFilter] ||
 		parametersValues[Parameters::LowPassFilter] != m_parametersValues[Parameters::LowPassFilter] ||
-		sourceSpectrumCahnged ||
+		sourceSpectrum1Cahnged ||
+		sourceSpectrum2Cahnged ||
 		targetSpectrumChanged))
 	{
-		updateFilterSpectrum(parametersValues[Parameters::Ammount], parametersValues[Parameters::HighPassFilter], parametersValues[Parameters::LowPassFilter]);
+		updateFilterSpectrum(parametersValues[Parameters::Ammount], parametersValues[Parameters::HighPassFilter], parametersValues[Parameters::LowPassFilter], 0.01f * parametersValues[Parameters::Blend]);
 	}
 
 	//==============================================================================
@@ -357,10 +407,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectrumMatchFFTAudioProcess
 	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::LowPassFilter], paramsNames[Parameters::LowPassFilter], NormalisableRange<float>( 660.0f, 20000.0f, 1.0f, 0.45f), 20000.0f));
 	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::FrequencyShift], paramsNames[Parameters::FrequencyShift], NormalisableRange<float>( 0.25f, 4.0f,  0.01f, 0.45f), 1.0f));
 	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::Resolution], paramsNames[Parameters::Resolution], NormalisableRange<float>( 1.0f, 12.0f, 1.0f, 1.0f), 1.0f));
+	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::Blend], paramsNames[Parameters::Blend], NormalisableRange<float>( -100.0f, 200.0f, 1.0f, 1.0f), 0.0f));
 	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::Ammount], paramsNames[Parameters::Ammount], NormalisableRange<float>( -200.0f, 200.0f,  1.0f, 1.0f), 100.0f));
 	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::Volume], paramsNames[Parameters::Volume], NormalisableRange<float>( -18.0f,  18.0f,  0.1f, 1.0f),  0.0f));
 
 	layout.add(std::make_unique<juce::AudioParameterBool>("Learn Source", "Learn Source", false));
+	layout.add(std::make_unique<juce::AudioParameterBool>("Learn Source B", "Learn Source B", false));
 	layout.add(std::make_unique<juce::AudioParameterBool>("Learn Target", "Learn Target", false));
 
 	return layout;

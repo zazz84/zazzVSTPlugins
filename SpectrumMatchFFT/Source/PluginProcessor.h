@@ -47,6 +47,7 @@ public:
 		HighPassFilter,
 		FrequencyShift,
 		Resolution,
+		Blend,
 		Ammount,
 		Volume,
         COUNT
@@ -365,9 +366,13 @@ public:
 	{
 		return m_fftSize;
 	}
-	const std::vector<float>& const getSourceSpectrum()
+	const std::vector<float>& const getSourceSpectrum1()
 	{
-		return m_sourceSpectrumRuntime;
+		return m_sourceSpectrum1Runtime;
+	}
+	const std::vector<float>& const getSourceSpectrum2()
+	{
+		return m_sourceSpectrum2Runtime;
 	}
 	const std::vector<float>& const getTargetSpectrum()
 	{
@@ -383,13 +388,19 @@ private:
 	/** fftSize must be a power of two (e.g. 512, 1024, 2048, 4096) */
 	static constexpr int m_fftSize = 4096;
 	
-	void storeSourceSpectrum()
+	void storeSourceSpectrum1()
 	{
-		juce::MemoryBlock block(m_spectrumDetect[0].getSpectrum(), getNumBins() * sizeof(float));
+		juce::MemoryBlock block(m_spectrumDetectSource1[0].getSpectrum(), getNumBins() * sizeof(float));
 
 		apvts.state.setProperty("SourceSpectrumData", block, nullptr);
 	}
-	void loadSourceSpectrum()
+	void storeSourceSpectrum2()
+	{
+		juce::MemoryBlock block(m_spectrumDetectSource2[0].getSpectrum(), getNumBins() * sizeof(float));
+
+		apvts.state.setProperty("SourceSpectrum2Data", block, nullptr);
+	}
+	void loadSourceSpectrum1()
 	{
 		if (!apvts.state.hasProperty("SourceSpectrumData"))
 			return;
@@ -400,9 +411,24 @@ private:
 			return;
 
 		const size_t numFloats = block->getSize() / sizeof(float);
-		m_sourceSpectrum.resize(numFloats);
+		m_sourceSpectrum1.resize(numFloats);
 
-		std::memcpy(m_sourceSpectrum.data(), block->getData(), block->getSize());
+		std::memcpy(m_sourceSpectrum1.data(), block->getData(), block->getSize());
+	}
+	void loadSourceSpectrum2()
+	{
+		if (!apvts.state.hasProperty("SourceSpectrum2Data"))
+			return;
+
+		auto* block = apvts.state.getProperty("SourceSpectrum2Data").getBinaryData();
+
+		if (block == nullptr)
+			return;
+
+		const size_t numFloats = block->getSize() / sizeof(float);
+		m_sourceSpectrum2.resize(numFloats);
+
+		std::memcpy(m_sourceSpectrum2.data(), block->getData(), block->getSize());
 	}
 	void storeTargetSpectrum()
 	{
@@ -425,12 +451,19 @@ private:
 
 		std::memcpy(m_targetSpectrum.data(), block->getData(), block->getSize());
 	}
-	void updateSourceSpectrum(const float frequencyShift, const float resolution)
+	void updateSourceSpectrum1(const float frequencyShift, const float resolution)
 	{
-		std::vector<float> shiftedSourceSpectrum = shiftFftMagnitudeMul(m_sourceSpectrum, getSampleRate(), getFFTSize(), frequencyShift);
+		std::vector<float> shiftedSourceSpectrum = shiftFftMagnitudeMul(m_sourceSpectrum1, getSampleRate(), getFFTSize(), frequencyShift);
 		std::vector<SpectrumMatchFFTAudioProcessor::NoteBin> noteBinsSource = fftToNoteBins(shiftedSourceSpectrum, getSampleRate(), getFFTSize(), resolution);
-		m_sourceSpectrumRuntime.clear();
-		m_sourceSpectrumRuntime = noteBinsToFFT(noteBinsSource, getSampleRate(), getFFTSize(), resolution);
+		m_sourceSpectrum1Runtime.clear();
+		m_sourceSpectrum1Runtime = noteBinsToFFT(noteBinsSource, getSampleRate(), getFFTSize(), resolution);
+	}
+	void updateSourceSpectrum2(const float frequencyShift, const float resolution)
+	{
+		std::vector<float> shiftedSourceSpectrum = shiftFftMagnitudeMul(m_sourceSpectrum2, getSampleRate(), getFFTSize(), frequencyShift);
+		std::vector<SpectrumMatchFFTAudioProcessor::NoteBin> noteBinsSource = fftToNoteBins(shiftedSourceSpectrum, getSampleRate(), getFFTSize(), resolution);
+		m_sourceSpectrum2Runtime.clear();
+		m_sourceSpectrum2Runtime = noteBinsToFFT(noteBinsSource, getSampleRate(), getFFTSize(), resolution);
 	}
 	void updateTargetSpectrum(const float resolution)
 	{
@@ -438,28 +471,50 @@ private:
 		m_targetSpectrumRuntime.clear();
 		m_targetSpectrumRuntime = noteBinsToFFT(noteBinsTarget, getSampleRate(), getFFTSize(), resolution);
 	}
-	void updateFilterSpectrum(const float ammount, const float highpassFilter, const float lowPassFilter)
+	void updateFilterSpectrum(const float ammount, const float highpassFilter, const float lowPassFilter, const float blend)
 	{
 		// Get runtime filter spectrum
-		jassert(m_sourceSpectrumRuntime.size() == m_targetSpectrumRuntime.size());
-
+		jassert(m_sourceSpectrum1Runtime.size() == m_targetSpectrumRuntime.size());
+		
 		m_filterSpectrumRuntime.clear();
-		m_filterSpectrumRuntime.resize(m_sourceSpectrumRuntime.size());
+		m_filterSpectrumRuntime.resize(m_sourceSpectrum1Runtime.size());
 
 		const float ammountMultiplier = 0.01f * ammount;
 
-		for (int i = 0; i < m_sourceSpectrumRuntime.size(); i++)
+		if (m_sourceSpectrum2Runtime.empty())
 		{
-			float dbA = juce::Decibels::gainToDecibels(m_sourceSpectrumRuntime[i]);
-			float dbB = juce::Decibels::gainToDecibels(m_targetSpectrumRuntime[i]);
-			m_filterSpectrumRuntime[i] = juce::Decibels::decibelsToGain(ammountMultiplier * (dbA - dbB));
+			for (int i = 0; i < m_sourceSpectrum1Runtime.size(); i++)
+			{
+				const float dbA = juce::Decibels::gainToDecibels(m_sourceSpectrum1Runtime[i]);
+				const float dbB = juce::Decibels::gainToDecibels(m_targetSpectrumRuntime[i]);
+				m_filterSpectrumRuntime[i] = juce::Decibels::decibelsToGain(ammountMultiplier * (dbA - dbB));
+			}
+		}
+		else
+		{
+			jassert(m_sourceSpectrum2Runtime.size() == m_targetSpectrumRuntime.size());
+
+			for (int i = 0; i < m_sourceSpectrum1Runtime.size(); i++)
+			{
+				const float dbSourceA = juce::Decibels::gainToDecibels(m_sourceSpectrum1Runtime[i]);
+				const float dbSourceB = juce::Decibels::gainToDecibels(m_sourceSpectrum2Runtime[i]);
+
+				const float dbA = dbSourceA + blend * (dbSourceB - dbSourceA);
+				const float dbB = juce::Decibels::gainToDecibels(m_targetSpectrumRuntime[i]);
+				m_filterSpectrumRuntime[i] = juce::Decibels::decibelsToGain(ammountMultiplier * (dbA - dbB));
+			}
 		}
 
 		apply24dBButterworth(m_filterSpectrumRuntime, getSampleRate(), getFFTSize(), highpassFilter, true);
 		apply24dBButterworth(m_filterSpectrumRuntime, getSampleRate(), getFFTSize(), lowPassFilter, false);
 	}
 
-	std::array<SpectrumMatchFFTDetect, N_CHANNELS> m_spectrumDetect{
+	std::array<SpectrumMatchFFTDetect, N_CHANNELS> m_spectrumDetectSource1{
+		SpectrumMatchFFTDetect(m_fftSize),
+		SpectrumMatchFFTDetect(m_fftSize)
+	};
+
+	std::array<SpectrumMatchFFTDetect, N_CHANNELS> m_spectrumDetectSource2{
 		SpectrumMatchFFTDetect(m_fftSize),
 		SpectrumMatchFFTDetect(m_fftSize)
 	};
@@ -474,19 +529,23 @@ private:
 		SpectrumMatchFFTApply(m_fftSize)
 	};
 
-	juce::AudioParameterBool* m_sourceSpectrumButton;
+	juce::AudioParameterBool* m_sourceSpectrumButton1;
+	juce::AudioParameterBool* m_sourceSpectrumButton2;
 	juce::AudioParameterBool* m_targetSpectrumButton;
 	std::array<std::atomic<float>*, Parameters::COUNT> m_parameters;
 	std::array<float, Parameters::COUNT> m_parametersValues;
 
-	std::vector<float> m_sourceSpectrum;
+	std::vector<float> m_sourceSpectrum1;
+	std::vector<float> m_sourceSpectrum2;
 	std::vector<float> m_targetSpectrum;
 
-	std::vector<float> m_sourceSpectrumRuntime;
+	std::vector<float> m_sourceSpectrum1Runtime;
+	std::vector<float> m_sourceSpectrum2Runtime;
 	std::vector<float> m_targetSpectrumRuntime;
 	std::vector<float> m_filterSpectrumRuntime;
 
-	bool m_learnSourceLast = false;
+	bool m_learnSource1Last = false;
+	bool m_learnSource2Last = false;
 	bool m_learnTargetLast = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectrumMatchFFTAudioProcessor)

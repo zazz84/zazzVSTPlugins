@@ -90,7 +90,11 @@ public:
 	{
 		m_textButton.setClickingTogglesState(state);
 	}
-	
+
+	juce::TextButton& getTextButton()
+	{
+		return m_textButton;
+	}
 
 private:
 	juce::AudioProcessorValueTreeState& valueTreeState;

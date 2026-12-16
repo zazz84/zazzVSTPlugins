@@ -171,8 +171,8 @@ namespace zazzGUI
 		{
 			if (sliderThatChanged == &m_slider)
 			{
-				const auto value = m_slider.getValue();
-				
+				const auto value = (float)m_slider.getValue();
+
 				if (juce::ModifierKeys::currentModifiers.isShiftDown())
 				{
 					m_textBox.setText(juce::String(std::round(value)) + m_unit, juce::dontSendNotification);
@@ -180,6 +180,11 @@ namespace zazzGUI
 				else
 				{
 					m_textBox.setText(juce::String(value, getNumDecimalsFromInterval(m_slider.getInterval())) + m_unit, juce::dontSendNotification);
+				}
+
+				if (onValueChange)
+				{
+					onValueChange(value);
 				}
 			}
 		}
@@ -216,6 +221,8 @@ namespace zazzGUI
 		{
 			m_slider.setValue(newValue, notification);
 		}
+
+		std::function<void(float)> onValueChange;
 
 	protected:
 		RotarySliderLookAndFeel m_rotarySliderLookAndFeel;

@@ -13,8 +13,24 @@
 
 //==============================================================================
 
-const std::string SimpleCompressorAudioProcessor::paramsNames[] = { "Threshold", "Attack", "Release", "Volume" };
-const std::string SimpleCompressorAudioProcessor::paramsUnitNames[] = { " dB", " ms", " ms", "dB" };
+const zazzGUI::RotarySlider::ParameterDescription SimpleCompressorAudioProcessor::m_parametersDescritpion[] =
+{
+	{ "Threshold",
+	  " dB",
+	  "Threshold" },
+
+	{ "Attack",
+	  " ms",
+	  "Attack" },
+
+	{ "Release",
+	  " ms",
+	  "Release" },
+
+	{ "Volume",
+	  " dB",
+	  "Volume" }
+};
 
 //==============================================================================
 SimpleCompressorAudioProcessor::SimpleCompressorAudioProcessor()
@@ -29,10 +45,10 @@ SimpleCompressorAudioProcessor::SimpleCompressorAudioProcessor()
                        )
 #endif
 {
-	thresholdParameter    = apvts.getRawParameterValue(paramsNames[0]);
-	attackParameter  = apvts.getRawParameterValue(paramsNames[1]);
-	releaseParameter = apvts.getRawParameterValue(paramsNames[2]);
-	volumeParameter  = apvts.getRawParameterValue(paramsNames[3]);
+	for (int i = 0; i < Parameters::COUNT; i++)
+	{
+		m_parameters[i] = apvts.getRawParameterValue(m_parametersDescritpion[i].paramName);
+	}
 }
 
 SimpleCompressorAudioProcessor::~SimpleCompressorAudioProcessor()
@@ -106,8 +122,10 @@ void SimpleCompressorAudioProcessor::prepareToPlay (double sampleRate, int sampl
 {
 	const int sr = (int)sampleRate;
 
-	m_compressor[0].init(sr);
-	m_compressor[1].init(sr);
+	for (int i = 0; i < N_CHANNELS; i++)
+	{
+		m_compressor[i].init(sr);
+	}
 }
 
 void SimpleCompressorAudioProcessor::releaseResources()
@@ -143,37 +161,54 @@ bool SimpleCompressorAudioProcessor::isBusesLayoutSupported (const BusesLayout& 
 
 void SimpleCompressorAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
-	// Get params
-	const auto threshold = thresholdParameter->load();
-	const auto attack = attackParameter->load();
-	const auto release = releaseParameter->load();	
-	const auto volume = juce::Decibels::decibelsToGain(volumeParameter->load());
+	juce::ScopedNoDenormals noDenormals;
+
+	const bool parametersChanged = loadParameters();
 
 	// Mics constants
-	const auto channels = getTotalNumOutputChannels();
-	const auto samples = buffer.getNumSamples();
-	const auto gain = juce::Decibels::decibelsToGain(-20.0f - threshold);
-	const auto outGain = volume / gain;
+	const auto channels = static_cast<unsigned int>(getTotalNumOutputChannels());
+	const auto samples = static_cast<unsigned int>(buffer.getNumSamples());
+	const auto inGain = juce::Decibels::decibelsToGain(-20.0f - m_parameterValues[Parameters::Threshold]);
+	const auto outGain = juce::Decibels::decibelsToGain(m_parameterValues[Parameters::Volume]) / inGain;
 
-	buffer.applyGain(gain);
+	buffer.applyGain(inGain);
 
-	for (int channel = 0; channel < channels; ++channel)
+	for (unsigned int channel = 0u; channel < channels; channel++)
 	{
 		// Channel pointer
 		auto* channelBuffer = buffer.getWritePointer(channel);
-		
-		// Compressor
 		auto& compressor = m_compressor[channel];
-		compressor.set(attack, release);
 
-		for (int sample = 0; sample < samples; sample++)
+		if (parametersChanged)
 		{
-			// Read
-			float& in = channelBuffer[sample];
-
-			// Writte
-			in = outGain * compressor.process(in);
+			compressor.set(m_parameterValues[Parameters::Attack], m_parameterValues[Parameters::Release]);
 		}
+
+		if (m_editorIsOpen.load())
+		{
+			for (unsigned int sample = 0u; sample < samples; sample++)
+			{
+				// Read
+				float& in = channelBuffer[sample];
+
+				// Writte
+				in = outGain * compressor.processWithGainReduction(in);
+			}
+
+			m_compressionMultiplier = std::min(m_compressionMultiplier, compressor.getCompressionMultiplier());
+		}
+		else
+		{
+			for (unsigned int sample = 0u; sample < samples; sample++)
+			{
+				// Read
+				float& in = channelBuffer[sample];
+
+				// Writte
+				in = outGain * compressor.process(in);
+			}
+		}
+		
 	}
 }
 
@@ -211,10 +246,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout SimpleCompressorAudioProcess
 
 	using namespace juce;
 
-	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[0], paramsNames[0], NormalisableRange<float>(-40.0f, 0.0f, 1.0f, 1.0f), -20.0f));
-	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[1], paramsNames[1], NormalisableRange<float>( 1.0f, 100.0f, 1.0f, 0.5f), 10.0f));
-	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[2], paramsNames[2], NormalisableRange<float>( 5.0f, 400.0f, 1.0f, 0.5f), 100.0f));
-	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[3], paramsNames[3], NormalisableRange<float>( -18.0f, 18.0f, 0.1f, 1.0f), 0.0f));
+	layout.add(std::make_unique<juce::AudioParameterFloat>(m_parametersDescritpion[Parameters::Threshold].paramName, m_parametersDescritpion[Parameters::Threshold].paramName, NormalisableRange<float>(-40.0f, 0.0f, 1.0f, 1.0f), -20.0f));
+	layout.add(std::make_unique<juce::AudioParameterFloat>(m_parametersDescritpion[Parameters::Attack].paramName, m_parametersDescritpion[Parameters::Attack].paramName, NormalisableRange<float>( 1.0f, 100.0f, 1.0f, 0.5f), 10.0f));
+	layout.add(std::make_unique<juce::AudioParameterFloat>(m_parametersDescritpion[Parameters::Release].paramName, m_parametersDescritpion[Parameters::Release].paramName, NormalisableRange<float>( 5.0f, 400.0f, 1.0f, 0.5f), 100.0f));
+	layout.add(std::make_unique<juce::AudioParameterFloat>(m_parametersDescritpion[Parameters::Volume].paramName, m_parametersDescritpion[Parameters::Volume].paramName, NormalisableRange<float>( -18.0f, 18.0f, 0.1f, 1.0f), 0.0f));
 
 	return layout;
 }

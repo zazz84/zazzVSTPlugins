@@ -174,7 +174,7 @@ void MyPluginNameAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 		}
 	}
 
-	buffer.applyGain(juce::Decibels::decibelsToGain(parametersValues[Parameters::Volume]));
+	buffer.applyGain(juce::Decibels::decibelsToGain(m_parameterValues[Parameters::Volume]));
 }
 
 //==============================================================================

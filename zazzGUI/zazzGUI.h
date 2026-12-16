@@ -19,7 +19,9 @@ END_JUCE_MODULE_DECLARATION
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include "classes/Colors.h"
+#include "classes/GainReductionMeter.h"
 #include "classes/GroupLabel.h"
+#include "classes/Panner2D.h"
 #include "classes/PluginName.h"
 #include "classes/RotarySlider.h"
 #include "classes/SpectrogramDisplay.h"

@@ -16,12 +16,19 @@ END_JUCE_MODULE_DECLARATION
 
 #pragma once
 
+#include "Filters/BiquadFilter.h"
+
 #include "Utilities/CircularBuffer.h"
 #include "Utilities/FileIO.h"
 #include "Utilities/Spectrum.h"
 #include "Utilities/Statistics.h"
 
+#include "Dynamics/EnvelopeFollower.h"
+#include "Dynamics/SimpleCompressor.h"
+
 namespace zazzDSP
 {
-    
+	static constexpr float PI = 3.14159265358979323846f;
+    static constexpr float PI_HALF = PI / 2.0f;
+    static constexpr float TWO_PI = 2.0f * PI;
 }

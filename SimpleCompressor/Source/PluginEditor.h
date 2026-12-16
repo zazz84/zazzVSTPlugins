@@ -2,38 +2,34 @@
 
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
-#include "../../../zazzVSTPlugins/Shared/GUI/ZazzLookAndFeel.h"
-#include "../../../zazzVSTPlugins/Shared/GUI/ZazzAudioProcessorEditor.h"
 
 //==============================================================================
-class SimpleCompressorAudioProcessorEditor : public juce::AudioProcessorEditor, public ZazzAudioProcessorEditor
+class SimpleCompressorAudioProcessorEditor : public juce::AudioProcessorEditor, public juce::Timer
 {
 public:
     SimpleCompressorAudioProcessorEditor (SimpleCompressorAudioProcessor&, juce::AudioProcessorValueTreeState&);
     ~SimpleCompressorAudioProcessorEditor() override;
 
 	// GUI setup
-	static const int N_SLIDERS = 4;
-	static const int SLIDERS[];
-	static const int COLUMN_OFFSET[];
-	static const int N_ROWS = 1;
+	static const unsigned int CANVAS_WIDTH = 1 + 3 + 1 + 3 + 1 + 2 + 1;
+	static const unsigned int CANVAS_HEIGHT = 2 + 4 + 4 + 1;
 	
 	//==============================================================================
 	void paint (juce::Graphics&) override;
     void resized() override;
-
-	typedef juce::AudioProcessorValueTreeState::SliderAttachment SliderAttachment;
-	typedef juce::AudioProcessorValueTreeState::ComboBoxAttachment ComboBoxAttachment;
+	void timerCallback() override;
 	
 protected:
     SimpleCompressorAudioProcessor& audioProcessor;
-
 	juce::AudioProcessorValueTreeState& valueTreeState;
 
-	juce::Label m_pluginName;
-	juce::Label m_labels[N_SLIDERS] = {};
-	juce::Slider m_sliders[N_SLIDERS] = {};
-	std::unique_ptr<SliderAttachment> m_sliderAttachment[N_SLIDERS] = {};
+	zazzGUI::PluginName m_pluginLabel;
+	zazzGUI::RotarySlider m_thresholdSlider;
+	zazzGUI::RotarySlider m_attackSlider;
+	zazzGUI::RotarySlider m_releaseSlider;
+	zazzGUI::RotarySlider m_volumeSlider;
+
+	zazzGUI::GainReductionMeterComponent m_gainReductionMeter;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SimpleCompressorAudioProcessorEditor)
 };
