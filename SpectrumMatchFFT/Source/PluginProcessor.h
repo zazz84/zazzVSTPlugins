@@ -17,9 +17,12 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
-#include <vector>
+#include <atomic>
+#include <cstddef>
 #include <map>
+#include <vector>
 
 #include <JuceHeader.h>
 
@@ -352,201 +355,390 @@ public:
     void getStateInformation (juce::MemoryBlock& destData) override;
     void setStateInformation (const void* data, int sizeInBytes) override;
 
+	enum class SpectrumSlot
+	{
+		SourceA,
+		SourceB,
+		SourceC,
+		Target,
+		COUNT
+	};
+
+	/** Identifies which published spectrum copy should be read by copySpectrumSnapshot.
+		The first four entries are the stored input spectra; the Runtime entries are transformed
+		spectra used by the processor, with RuntimeFilter representing the final filter curve.
+	*/
+	enum class SpectrumSnapshot
+	{
+		SourceA,         ///< Stored source A spectrum before frequency shift and resolution conversion.
+		SourceB,         ///< Stored source B spectrum before frequency shift and resolution conversion.
+		SourceC,         ///< Stored source C spectrum before frequency shift and resolution conversion.
+		Target,          ///< Stored target spectrum before resolution conversion.
+		RuntimeSourceA,  ///< Source A after frequency shift and resolution conversion, as displayed.
+		RuntimeSourceB,  ///< Source B after frequency shift and resolution conversion, as displayed.
+		RuntimeSourceC,  ///< Source C after frequency shift and resolution conversion, as displayed.
+		RuntimeTarget,   ///< Target after resolution conversion, as displayed.
+		RuntimeFilter    ///< Calculated filter curve after blend, amount, and filter processing.
+	};
+
+	/**
+		Queues a validated spectrum for application by processBlock and updates the matching APVTS
+		binary property for project persistence. Returns false if the spectrum has the wrong bin count
+		or that slot's lock-free mailbox is already occupied. Empty input clears the selected spectrum.
+	*/
+	bool loadSpectrumFromFile(SpectrumSlot slot, const std::vector<float>& spectrum)
+	{
+		const auto index = static_cast<size_t>(slot);
+		if (index >= m_spectrumLoadMailboxes.size() || (!spectrum.empty() && spectrum.size() != getNumBins()))
+		{
+			return false;
+		}
+
+		if (!m_spectrumLoadMailboxes[index].submit(spectrum))
+		{
+			return false;
+		}
+		m_pendingSpectrumLoadFlags.fetch_or(1u << index, std::memory_order_release);
+
+		const auto propertyName = getSpectrumPropertyName(slot);
+		if (spectrum.empty())
+		{
+			apvts.state.removeProperty(propertyName, nullptr);
+		}
+		else
+		{
+			juce::MemoryBlock block(spectrum.data(), spectrum.size() * sizeof(float));
+			apvts.state.setProperty(propertyName, block, nullptr);
+		}
+
+		return true;
+	}
+
+	/** Copies a consistent, thread-safe spectrum snapshot into caller-owned storage.
+		Call from the editor/message thread; do not use the allocating destination on the audio thread.
+	*/
+	bool copySpectrumSnapshot(SpectrumSnapshot snapshot, std::vector<float>& destination) const
+	{
+		const auto index = static_cast<size_t>(snapshot);
+		return index < m_spectrumSnapshots.size() && m_spectrumSnapshots[index].copyTo(destination);
+	}
+
 	using APVTS = juce::AudioProcessorValueTreeState;
 	static APVTS::ParameterLayout createParameterLayout();
 
 	APVTS apvts{ *this, nullptr, "Parameters", createParameterLayout() };
 
 	//==============================================================================
-	int getNumBins()
+	int getNumBins() const
 	{
 		return m_fftSize / 2 + 1;
 	}
-	int getFFTSize()
+	int getFFTSize() const
 	{
 		return m_fftSize;
 	}
-	const std::vector<float>& const getSourceSpectrum1()
+	void clearSpectrum(SpectrumSlot slot)
 	{
-		return m_sourceSpectrum1Runtime;
-	}
-	const std::vector<float>& const getSourceSpectrum2()
-	{
-		return m_sourceSpectrum2Runtime;
-	}
-	const std::vector<float>& const getTargetSpectrum()
-	{
-		return m_targetSpectrumRuntime;
-	}
-	const std::vector<float>& const getFilterSpectrum()
-	{
-		return m_filterSpectrumRuntime;
+		const auto index = static_cast<size_t>(slot);
+		if (index < m_clearSpectrumFlags.size())
+			m_clearSpectrumFlags[index].store(true);
 	}
 
-private:	
+private:
+	static constexpr size_t m_spectrumBinCapacity = 4096 / 2 + 1;
+
+	// Fixed-capacity single-producer/single-consumer handoff: the editor submits, processBlock consumes.
+	// The state transitions prevent either thread from accessing the sample array while the other writes it.
+	class SpectrumLoadMailbox
+	{
+	public:
+		bool submit(const std::vector<float>& spectrum)
+		{
+			if (spectrum.size() > m_spectrumBinCapacity)
+			{
+				return false;
+			}
+
+			unsigned char expectedState = 0;
+			if (!m_state.compare_exchange_strong(expectedState, 1, std::memory_order_acquire))
+			{
+				return false;
+			}
+
+			m_size = spectrum.size();
+			std::copy(spectrum.begin(), spectrum.end(), m_values.begin());
+			m_state.store(2, std::memory_order_release);
+			return true;
+		}
+
+		bool consume(std::vector<float>& destination)
+		{
+			unsigned char expectedState = 2;
+			if (!m_state.compare_exchange_strong(expectedState, 3, std::memory_order_acquire))
+			{
+				return false;
+			}
+
+			destination.assign(m_values.begin(), m_values.begin() + m_size);
+			m_state.store(0, std::memory_order_release);
+			return true;
+		}
+
+	private:
+		std::array<float, m_spectrumBinCapacity> m_values{};
+		size_t m_size = 0;
+		std::atomic<unsigned char> m_state{ 0 };
+	};
+
+	// Atomic samples plus a sequence counter let the audio thread publish without locking while the
+	// editor retries if it observes a snapshot being updated.
+	class SpectrumSnapshotBuffer
+	{
+	public:
+		void publish(const std::vector<float>& spectrum)
+		{
+			if (spectrum.size() > m_spectrumBinCapacity)
+			{
+				return;
+			}
+
+			m_sequence.fetch_add(1, std::memory_order_acq_rel);
+			for (size_t i = 0; i < spectrum.size(); ++i)
+			{
+				m_values[i].store(spectrum[i], std::memory_order_relaxed);
+			}
+			m_size.store(spectrum.size(), std::memory_order_relaxed);
+			m_sequence.fetch_add(1, std::memory_order_release);
+		}
+
+		bool copyTo(std::vector<float>& destination) const
+		{
+			for (;;)
+			{
+				const auto sequence = m_sequence.load(std::memory_order_acquire);
+				if ((sequence & 1u) != 0)
+				{
+					continue;
+				}
+
+				const auto size = m_size.load(std::memory_order_relaxed);
+				destination.resize(size);
+				for (size_t i = 0; i < size; ++i)
+				{
+					destination[i] = m_values[i].load(std::memory_order_relaxed);
+				}
+
+				if (sequence == m_sequence.load(std::memory_order_acquire))
+				{
+					return true;
+				}
+			}
+		}
+
+	private:
+		std::array<std::atomic<float>, m_spectrumBinCapacity> m_values{};
+		std::atomic<size_t> m_size{ 0 };
+		std::atomic<unsigned int> m_sequence{ 0 };
+	};
+
+	static const char* getSpectrumPropertyName(SpectrumSlot slot)
+	{
+		switch (slot)
+		{
+		case SpectrumSlot::SourceA: return "SourceSpectrumData";
+		case SpectrumSlot::SourceB: return "SourceSpectrum2Data";
+		case SpectrumSlot::SourceC: return "SourceSpectrum3Data";
+		case SpectrumSlot::Target: return "TargetSpectrumData";
+		case SpectrumSlot::COUNT: return "";
+		}
+
+		return "";
+	}
+
+	void publishSpectrumSnapshots()
+	{
+		m_spectrumSnapshots[static_cast<size_t>(SpectrumSnapshot::SourceA)].publish(m_spectrums[static_cast<size_t>(SpectrumSlot::SourceA)]);
+		m_spectrumSnapshots[static_cast<size_t>(SpectrumSnapshot::SourceB)].publish(m_spectrums[static_cast<size_t>(SpectrumSlot::SourceB)]);
+		m_spectrumSnapshots[static_cast<size_t>(SpectrumSnapshot::SourceC)].publish(m_spectrums[static_cast<size_t>(SpectrumSlot::SourceC)]);
+		m_spectrumSnapshots[static_cast<size_t>(SpectrumSnapshot::Target)].publish(m_spectrums[static_cast<size_t>(SpectrumSlot::Target)]);
+		for (size_t slotIndex = 0; slotIndex < m_runtimeSpectrums.size(); ++slotIndex)
+		{
+			const auto snapshotIndex = static_cast<size_t>(SpectrumSnapshot::RuntimeSourceA) + slotIndex;
+			m_spectrumSnapshots[snapshotIndex].publish(m_runtimeSpectrums[slotIndex]);
+		}
+		m_spectrumSnapshots[static_cast<size_t>(SpectrumSnapshot::RuntimeFilter)].publish(m_filterSpectrumRuntime);
+	}
+
 	//==============================================================================
 	/** fftSize must be a power of two (e.g. 512, 1024, 2048, 4096) */
 	static constexpr int m_fftSize = 4096;
-	
-	void storeSourceSpectrum1()
-	{
-		juce::MemoryBlock block(m_spectrumDetectSource1[0].getSpectrum(), getNumBins() * sizeof(float));
 
-		apvts.state.setProperty("SourceSpectrumData", block, nullptr);
-	}
-	void storeSourceSpectrum2()
+	void storeSpectrum(SpectrumSlot slot)
 	{
-		juce::MemoryBlock block(m_spectrumDetectSource2[0].getSpectrum(), getNumBins() * sizeof(float));
-
-		apvts.state.setProperty("SourceSpectrum2Data", block, nullptr);
-	}
-	void loadSourceSpectrum1()
-	{
-		if (!apvts.state.hasProperty("SourceSpectrumData"))
+		const auto index = static_cast<size_t>(slot);
+		if (index >= m_spectrums.size())
 			return;
 
-		auto* block = apvts.state.getProperty("SourceSpectrumData").getBinaryData();
+		const auto* detectedSpectrum = m_spectrumDetectors[index][0].getSpectrum();
+		auto& spectrum = m_spectrums[index];
+		spectrum.assign(detectedSpectrum, detectedSpectrum + getNumBins());
+		juce::MemoryBlock block(spectrum.data(), spectrum.size() * sizeof(float));
+		apvts.state.setProperty(getSpectrumPropertyName(slot), block, nullptr);
+	}
+	void loadSpectrum(SpectrumSlot slot)
+	{
+		const auto index = static_cast<size_t>(slot);
+		if (index >= m_spectrums.size())
+			return;
 
+		const auto propertyName = getSpectrumPropertyName(slot);
+		if (!apvts.state.hasProperty(propertyName))
+			return;
+
+		auto* block = apvts.state.getProperty(propertyName).getBinaryData();
 		if (block == nullptr)
 			return;
 
+		auto& spectrum = m_spectrums[index];
 		const size_t numFloats = block->getSize() / sizeof(float);
-		m_sourceSpectrum1.resize(numFloats);
-
-		std::memcpy(m_sourceSpectrum1.data(), block->getData(), block->getSize());
+		spectrum.resize(numFloats);
+		std::memcpy(spectrum.data(), block->getData(), block->getSize());
 	}
-	void loadSourceSpectrum2()
+	void updateRuntimeSpectrum(SpectrumSlot slot, const float frequencyShift, const float resolution)
 	{
-		if (!apvts.state.hasProperty("SourceSpectrum2Data"))
-			return;
+		const auto index = static_cast<size_t>(slot);
+		const auto& spectrum = m_spectrums[index];
+		std::vector<NoteBin> noteBins;
+		if (slot == SpectrumSlot::Target)
+		{
+			noteBins = fftToNoteBins(spectrum, getSampleRate(), getFFTSize(), resolution);
+		}
+		else
+		{
+			const auto shiftedSpectrum = shiftFftMagnitudeMul(spectrum, getSampleRate(), getFFTSize(), frequencyShift);
+			noteBins = fftToNoteBins(shiftedSpectrum, getSampleRate(), getFFTSize(), resolution);
+		}
 
-		auto* block = apvts.state.getProperty("SourceSpectrum2Data").getBinaryData();
+		auto& runtimeSpectrum = m_runtimeSpectrums[index];  
+		runtimeSpectrum = noteBinsToFFT(noteBins, getSampleRate(), getFFTSize(), resolution);
 
-		if (block == nullptr)
-			return;
-
-		const size_t numFloats = block->getSize() / sizeof(float);
-		m_sourceSpectrum2.resize(numFloats);
-
-		std::memcpy(m_sourceSpectrum2.data(), block->getData(), block->getSize());
-	}
-	void storeTargetSpectrum()
-	{
-		juce::MemoryBlock block(m_spectrumDetectTarget[0].getSpectrum(), getNumBins() * sizeof(float));
-
-		apvts.state.setProperty("TargetSpectrumData", block, nullptr);
-	}
-	void loadTargetSpectrum()
-	{
-		if (!apvts.state.hasProperty("TargetSpectrumData"))
-			return;
-
-		auto* block = apvts.state.getProperty("TargetSpectrumData").getBinaryData();
-
-		if (block == nullptr)
-			return;
-
-		const size_t numFloats = block->getSize() / sizeof(float);
-		m_targetSpectrum.resize(numFloats);
-
-		std::memcpy(m_targetSpectrum.data(), block->getData(), block->getSize());
-	}
-	void updateSourceSpectrum1(const float frequencyShift, const float resolution)
-	{
-		std::vector<float> shiftedSourceSpectrum = shiftFftMagnitudeMul(m_sourceSpectrum1, getSampleRate(), getFFTSize(), frequencyShift);
-		std::vector<SpectrumMatchFFTAudioProcessor::NoteBin> noteBinsSource = fftToNoteBins(shiftedSourceSpectrum, getSampleRate(), getFFTSize(), resolution);
-		m_sourceSpectrum1Runtime.clear();
-		m_sourceSpectrum1Runtime = noteBinsToFFT(noteBinsSource, getSampleRate(), getFFTSize(), resolution);
-	}
-	void updateSourceSpectrum2(const float frequencyShift, const float resolution)
-	{
-		std::vector<float> shiftedSourceSpectrum = shiftFftMagnitudeMul(m_sourceSpectrum2, getSampleRate(), getFFTSize(), frequencyShift);
-		std::vector<SpectrumMatchFFTAudioProcessor::NoteBin> noteBinsSource = fftToNoteBins(shiftedSourceSpectrum, getSampleRate(), getFFTSize(), resolution);
-		m_sourceSpectrum2Runtime.clear();
-		m_sourceSpectrum2Runtime = noteBinsToFFT(noteBinsSource, getSampleRate(), getFFTSize(), resolution);
-	}
-	void updateTargetSpectrum(const float resolution)
-	{
-		std::vector<SpectrumMatchFFTAudioProcessor::NoteBin> noteBinsTarget = fftToNoteBins(m_targetSpectrum, getSampleRate(), getFFTSize(), resolution);
-		m_targetSpectrumRuntime.clear();
-		m_targetSpectrumRuntime = noteBinsToFFT(noteBinsTarget, getSampleRate(), getFFTSize(), resolution);
+		const auto snapshotIndex = static_cast<size_t>(SpectrumSnapshot::RuntimeSourceA) + index;
+		m_spectrumSnapshots[snapshotIndex].publish(runtimeSpectrum);
 	}
 	void updateFilterSpectrum(const float ammount, const float highpassFilter, const float lowPassFilter, const float blend)
 	{
-		// Get runtime filter spectrum
-		jassert(m_sourceSpectrum1Runtime.size() == m_targetSpectrumRuntime.size());
-		
+		const auto& sourceSpectrumA = m_runtimeSpectrums[static_cast<size_t>(SpectrumSlot::SourceA)];
+		const auto& sourceSpectrumB = m_runtimeSpectrums[static_cast<size_t>(SpectrumSlot::SourceB)];
+		const auto& sourceSpectrumC = m_runtimeSpectrums[static_cast<size_t>(SpectrumSlot::SourceC)];
+		const auto& targetSpectrum = m_runtimeSpectrums[static_cast<size_t>(SpectrumSlot::Target)];
+
+		// Clear the filter spectrum runtime vector and resize it to match the source spectrum size
 		m_filterSpectrumRuntime.clear();
-		m_filterSpectrumRuntime.resize(m_sourceSpectrum1Runtime.size());
+		m_filterSpectrumRuntime.resize(sourceSpectrumA.size());
 
-		const float ammountMultiplier = 0.01f * ammount;
-
-		if (m_sourceSpectrum2Runtime.empty())
+		if (targetSpectrum.empty())
 		{
-			for (int i = 0; i < m_sourceSpectrum1Runtime.size(); i++)
+			return;
+		}
+
+		if (sourceSpectrumA.empty())
+		{
+			return;
+		}
+		
+		// Match target to Spactrum A
+		if (sourceSpectrumB.empty())
+		{
+			const float ammountMultiplier = 0.01f * ammount;
+			
+			for (int i = 0; i < sourceSpectrumA.size(); i++)
 			{
-				const float dbA = juce::Decibels::gainToDecibels(m_sourceSpectrum1Runtime[i]);
-				const float dbB = juce::Decibels::gainToDecibels(m_targetSpectrumRuntime[i]);
+				const float dbA = juce::Decibels::gainToDecibels(sourceSpectrumA[i]);
+				const float dbB = juce::Decibels::gainToDecibels(targetSpectrum[i]);
+				m_filterSpectrumRuntime[i] = juce::Decibels::decibelsToGain(ammountMultiplier * (dbA - dbB));
+			}
+		}
+		// Match target to blend between spectrum A and B
+		else if (!sourceSpectrumB.empty() && sourceSpectrumC.empty())
+		{
+			const float ammountMultiplier = 0.01f * ammount;
+			const float blendMultiplier = 0.01f * blend;
+			
+			for (int i = 0; i < sourceSpectrumA.size(); i++)
+			{
+				const float dbSourceA = juce::Decibels::gainToDecibels(sourceSpectrumA[i]);
+				const float dbSourceB = juce::Decibels::gainToDecibels(sourceSpectrumB[i]);
+
+				const float dbA = dbSourceA + blendMultiplier * (dbSourceB - dbSourceA);
+				const float dbB = juce::Decibels::gainToDecibels(targetSpectrum[i]);
+				m_filterSpectrumRuntime[i] = juce::Decibels::decibelsToGain(ammountMultiplier * (dbA - dbB));
+			}
+		}
+		// Match target to blend between spectrum A, B and C
+		else if (!sourceSpectrumB.empty() && !sourceSpectrumC.empty())
+		{
+			const float ammountMultiplier = 0.01f * ammount;
+			const float blendMultiplier = 0.01f * blend;
+			
+			for (int i = 0; i < sourceSpectrumA.size(); i++)
+			{
+				const float dbSourceA = juce::Decibels::gainToDecibels(sourceSpectrumA[i]);
+				const float dbSourceB = juce::Decibels::gainToDecibels(sourceSpectrumB[i]);
+				const float dbSourceC = juce::Decibels::gainToDecibels(sourceSpectrumC[i]);
+
+				float dbA = 0.0;;
+				if (blendMultiplier < 0.5f)
+				{
+					const float blendAB = blendMultiplier * 2.0f;
+					dbA = dbSourceA + blendAB * (dbSourceB - dbSourceA);
+				}
+				else
+				{
+					const float blendBC = (blendMultiplier - 0.5f) * 2.0f;
+					dbA = dbSourceB + blendBC * (dbSourceC - dbSourceB);
+				}
+				
+				const float dbB = juce::Decibels::gainToDecibels(targetSpectrum[i]);
 				m_filterSpectrumRuntime[i] = juce::Decibels::decibelsToGain(ammountMultiplier * (dbA - dbB));
 			}
 		}
 		else
 		{
-			jassert(m_sourceSpectrum2Runtime.size() == m_targetSpectrumRuntime.size());
-
-			for (int i = 0; i < m_sourceSpectrum1Runtime.size(); i++)
-			{
-				const float dbSourceA = juce::Decibels::gainToDecibels(m_sourceSpectrum1Runtime[i]);
-				const float dbSourceB = juce::Decibels::gainToDecibels(m_sourceSpectrum2Runtime[i]);
-
-				const float dbA = dbSourceA + blend * (dbSourceB - dbSourceA);
-				const float dbB = juce::Decibels::gainToDecibels(m_targetSpectrumRuntime[i]);
-				m_filterSpectrumRuntime[i] = juce::Decibels::decibelsToGain(ammountMultiplier * (dbA - dbB));
-			}
+			return;
 		}
 
 		apply24dBButterworth(m_filterSpectrumRuntime, getSampleRate(), getFFTSize(), highpassFilter, true);
 		apply24dBButterworth(m_filterSpectrumRuntime, getSampleRate(), getFFTSize(), lowPassFilter, false);
+		m_spectrumSnapshots[static_cast<size_t>(SpectrumSnapshot::RuntimeFilter)].publish(m_filterSpectrumRuntime);
 	}
 
-	std::array<SpectrumMatchFFTDetect, N_CHANNELS> m_spectrumDetectSource1{
-		SpectrumMatchFFTDetect(m_fftSize),
-		SpectrumMatchFFTDetect(m_fftSize)
-	};
-
-	std::array<SpectrumMatchFFTDetect, N_CHANNELS> m_spectrumDetectSource2{
-		SpectrumMatchFFTDetect(m_fftSize),
-		SpectrumMatchFFTDetect(m_fftSize)
-	};
-
-	std::array<SpectrumMatchFFTDetect, N_CHANNELS> m_spectrumDetectTarget{
-		SpectrumMatchFFTDetect(m_fftSize),
-		SpectrumMatchFFTDetect(m_fftSize)
-	};
+	std::array<std::array<SpectrumMatchFFTDetect, N_CHANNELS>, static_cast<size_t>(SpectrumSlot::COUNT)> m_spectrumDetectors{{
+		{ SpectrumMatchFFTDetect(m_fftSize), SpectrumMatchFFTDetect(m_fftSize) },
+		{ SpectrumMatchFFTDetect(m_fftSize), SpectrumMatchFFTDetect(m_fftSize) },
+		{ SpectrumMatchFFTDetect(m_fftSize), SpectrumMatchFFTDetect(m_fftSize) },
+		{ SpectrumMatchFFTDetect(m_fftSize), SpectrumMatchFFTDetect(m_fftSize) }
+	}};
 
 	std::array<SpectrumMatchFFTApply, N_CHANNELS> m_spectrumApply{
 		SpectrumMatchFFTApply(m_fftSize),
 		SpectrumMatchFFTApply(m_fftSize)
 	};
 
-	juce::AudioParameterBool* m_sourceSpectrumButton1;
-	juce::AudioParameterBool* m_sourceSpectrumButton2;
-	juce::AudioParameterBool* m_targetSpectrumButton;
+	std::array<juce::AudioParameterBool*, static_cast<size_t>(SpectrumSlot::COUNT)> m_learnSpectrumButtons;
 	std::array<std::atomic<float>*, Parameters::COUNT> m_parameters;
 	std::array<float, Parameters::COUNT> m_parametersValues;
 
-	std::vector<float> m_sourceSpectrum1;
-	std::vector<float> m_sourceSpectrum2;
-	std::vector<float> m_targetSpectrum;
+	std::array<std::vector<float>, static_cast<size_t>(SpectrumSlot::COUNT)> m_spectrums;
 
-	std::vector<float> m_sourceSpectrum1Runtime;
-	std::vector<float> m_sourceSpectrum2Runtime;
-	std::vector<float> m_targetSpectrumRuntime;
+	std::array<SpectrumLoadMailbox, static_cast<size_t>(SpectrumSlot::COUNT)> m_spectrumLoadMailboxes;
+	std::atomic<unsigned int> m_pendingSpectrumLoadFlags{ 0 };
+	std::array<SpectrumSnapshotBuffer, 9> m_spectrumSnapshots;
+
+	std::array<std::vector<float>, static_cast<size_t>(SpectrumSlot::COUNT)> m_runtimeSpectrums;
 	std::vector<float> m_filterSpectrumRuntime;
 
-	bool m_learnSource1Last = false;
-	bool m_learnSource2Last = false;
-	bool m_learnTargetLast = false;
+	std::array<bool, static_cast<size_t>(SpectrumSlot::COUNT)> m_learnSpectrumLast{};
+	std::array<std::atomic_bool, static_cast<size_t>(SpectrumSlot::COUNT)> m_clearSpectrumFlags{};
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectrumMatchFFTAudioProcessor)
+	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SpectrumMatchFFTAudioProcessor)
 };

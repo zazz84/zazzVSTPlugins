@@ -17,8 +17,9 @@
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "../../zazzDSP/Utilities/FileIO.h"
 
-//==============================================================================
+//==============================================
 SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (SpectrumMatchFFTAudioProcessor& p, juce::AudioProcessorValueTreeState& vts)
     : AudioProcessorEditor (&p),
 	audioProcessor (p),
@@ -30,12 +31,33 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (Spec
 	m_blendSlider			(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::Blend], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Blend], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Blend]),
 	m_ammountSlider			(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::Ammount], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Ammount], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Ammount]),
 	m_volumeSlider			(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::Volume], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Volume], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Volume]),
-	m_sourceSpectrumButton1(vts, "Learn Source A", "Learn Source"),
-	m_sourceSpectrumButton2(vts, "Learn Source B"),
-	m_targetSpectrumButton(vts, "Learn Target"),
-	m_spectrumGroupLabel("Source A + Source B + Target"),
+	m_learnSourceSpectrumAButton(vts, "Learn", "Learn Source"),
+	m_learnSourceSpectrumBButton(vts, "Learn", "Learn Source B"),
+	m_learnSourceSpectrumCButton(vts, "Learn", "Learn Source C"),
+	m_learnTargetSpectrumButton(vts, "Learn", "Learn Target"),
+	m_spectrumGroupLabel("Source A + Source B + Source C + Target"),
 	m_spectrumDiffGroupLabel("Filter Curve"),
-	m_pluginLabel("zazz::SpectrumMatchFFT")
+	m_pluginLabel("zazz::SpectrumMatchFFT"),
+	m_showSourceSpectrumAButton(vts, "A"),
+    m_showSourceSpectrumBButton(vts, "B"),
+    m_showSourceSpectrumCButton(vts, "C"),
+    m_showTargetSpectrumButton(vts, "T"),
+	m_loadSourceSpectrumAButton(vts, "Load", "Load Source A"),
+	m_loadSourceSpectrumBButton(vts, "Load", "Load Source B"),
+	m_loadSourceSpectrumCButton(vts, "Load", "Load Source C"),
+	m_loadTargetSpectrumButton(vts, "Load", "Load Target"),
+	m_saveSourceSpectrumAButton(vts, "Save", "Save Source A"),
+	m_saveSourceSpectrumBButton(vts, "Save", "Save Source B"),
+	m_saveSourceSpectrumCButton(vts, "Save", "Save Source C"),
+	m_saveTargetSpectrumButton(vts, "Save", "Save Target"),
+	m_clearSourceSpectrumAButton(vts, "X", "Clear Source A"),
+	m_clearSourceSpectrumBButton(vts, "X", "Clear Source B"),
+	m_clearSourceSpectrumCButton(vts, "X", "Clear Source C"),
+	m_clearTargetSpectrumButton(vts, "X", "Clear Target"),
+	m_sourceALabel("Source A", "Source A"),
+	m_sourceBLabel("Source B", "Source B"),
+	m_sourceCLabel("Source C", "Source C"),
+	m_targetLabel("Target", "Target")
 {	
 	addAndMakeVisible(m_pluginLabel);
 	
@@ -54,45 +76,228 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (Spec
 	addAndMakeVisible(m_ammountSlider);
 	addAndMakeVisible(m_volumeSlider);
 
-	addAndMakeVisible(m_sourceSpectrumButton1);
-	addAndMakeVisible(m_sourceSpectrumButton2);
-	addAndMakeVisible(m_targetSpectrumButton);
+	addAndMakeVisible(m_sourceALabel);
+	addAndMakeVisible(m_sourceBLabel);
+	addAndMakeVisible(m_sourceCLabel);
+	addAndMakeVisible(m_targetLabel);
+	
+	const float fontSize = 10.0f;
+	m_sourceALabel.setFont(juce::Font(fontSize));
+	m_sourceBLabel.setFont(juce::Font(fontSize));
+	m_sourceCLabel.setFont(juce::Font(fontSize));
+	m_targetLabel.setFont(juce::Font(fontSize));
 
-	m_sourceSpectrumButton1.setBorder(10);
-	m_sourceSpectrumButton2.setBorder(10);
-	m_targetSpectrumButton.setBorder(10);
+	m_sourceALabel.setColour(juce::Label::textColourId, juce::Colours::red);
+	m_sourceBLabel.setColour(juce::Label::textColourId, juce::Colours::red);
+	m_sourceCLabel.setColour(juce::Label::textColourId, juce::Colours::red);
+	m_targetLabel.setColour(juce::Label::textColourId, juce::Colours::red);
+
+	addAndMakeVisible(m_learnSourceSpectrumAButton);
+	addAndMakeVisible(m_learnSourceSpectrumBButton);
+	addAndMakeVisible(m_learnSourceSpectrumCButton);
+	addAndMakeVisible(m_learnTargetSpectrumButton);
+
+	addAndMakeVisible(m_showSourceSpectrumAButton);
+	addAndMakeVisible(m_showSourceSpectrumBButton);
+	addAndMakeVisible(m_showSourceSpectrumCButton);
+	addAndMakeVisible(m_showTargetSpectrumButton);
+
+	addAndMakeVisible(m_loadSourceSpectrumAButton);
+	addAndMakeVisible(m_loadSourceSpectrumBButton);
+	addAndMakeVisible(m_loadSourceSpectrumCButton);
+	addAndMakeVisible(m_loadTargetSpectrumButton);
+
+	addAndMakeVisible(m_saveSourceSpectrumAButton);
+	addAndMakeVisible(m_saveSourceSpectrumBButton);
+	addAndMakeVisible(m_saveSourceSpectrumCButton);
+	addAndMakeVisible(m_saveTargetSpectrumButton);
+
+	addAndMakeVisible(m_clearSourceSpectrumAButton);
+	addAndMakeVisible(m_clearSourceSpectrumBButton);
+	addAndMakeVisible(m_clearSourceSpectrumCButton);
+	addAndMakeVisible(m_clearTargetSpectrumButton);
+
+	m_showSourceSpectrumAButton.setBorder(20);
+	m_showSourceSpectrumBButton.setBorder(20);
+	m_showSourceSpectrumCButton.setBorder(20);
+	m_showTargetSpectrumButton.setBorder(20);
+
+	m_learnSourceSpectrumAButton.setBorder(10);
+	m_learnSourceSpectrumBButton.setBorder(10);
+	m_learnSourceSpectrumCButton.setBorder(10);
+	m_learnTargetSpectrumButton.setBorder(10);
+
+	m_loadSourceSpectrumAButton.setBorder(10);
+	m_loadSourceSpectrumBButton.setBorder(10);
+	m_loadSourceSpectrumCButton.setBorder(10);
+	m_loadTargetSpectrumButton.setBorder(10);
+
+	m_loadSourceSpectrumAButton.setClickingTogglesState(false);
+	m_loadSourceSpectrumBButton.setClickingTogglesState(false);
+	m_loadSourceSpectrumCButton.setClickingTogglesState(false);
+	m_loadTargetSpectrumButton.setClickingTogglesState(false);
+
+	m_saveSourceSpectrumAButton.setBorder(10);
+	m_saveSourceSpectrumBButton.setBorder(10);
+	m_saveSourceSpectrumCButton.setBorder(10);
+	m_saveTargetSpectrumButton.setBorder(10);
+
+	m_saveSourceSpectrumAButton.setClickingTogglesState(false);
+	m_saveSourceSpectrumBButton.setClickingTogglesState(false);
+	m_saveSourceSpectrumCButton.setClickingTogglesState(false);
+	m_saveTargetSpectrumButton.setClickingTogglesState(false);
+
+	m_loadSourceSpectrumAButton.getTextButton().onClick = [this]
+	{
+		zazzDSP::FileIO::loadFloatArrayFromJson(m_spectrumFileChooser, [this](std::vector<float> spectrum)
+		{
+			if (!audioProcessor.loadSpectrumFromFile(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceA, spectrum))
+			{
+				juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon, "Spectrum Load", "A spectrum load is already pending. Please try again shortly.");
+			}
+		}, audioProcessor.getNumBins());
+	};
+	m_loadSourceSpectrumBButton.getTextButton().onClick = [this]
+	{
+		zazzDSP::FileIO::loadFloatArrayFromJson(m_spectrumFileChooser, [this](std::vector<float> spectrum)
+		{
+			if (!audioProcessor.loadSpectrumFromFile(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceB, spectrum))
+			{
+				juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon, "Spectrum Load", "A spectrum load is already pending. Please try again shortly.");
+			}
+		}, audioProcessor.getNumBins());
+	};
+	m_loadSourceSpectrumCButton.getTextButton().onClick = [this]
+	{
+		zazzDSP::FileIO::loadFloatArrayFromJson(m_spectrumFileChooser, [this](std::vector<float> spectrum)
+		{
+			if (!audioProcessor.loadSpectrumFromFile(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceC, spectrum))
+			{
+				juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon, "Spectrum Load", "A spectrum load is already pending. Please try again shortly.");
+			}
+		}, audioProcessor.getNumBins());
+	};
+	m_loadTargetSpectrumButton.getTextButton().onClick = [this]
+	{
+		zazzDSP::FileIO::loadFloatArrayFromJson(m_spectrumFileChooser, [this](std::vector<float> spectrum)
+		{
+			if (!audioProcessor.loadSpectrumFromFile(SpectrumMatchFFTAudioProcessor::SpectrumSlot::Target, spectrum))
+			{
+				juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon, "Spectrum Load", "A spectrum load is already pending. Please try again shortly.");
+			}
+		}, audioProcessor.getNumBins());
+	};
+
+	m_saveSourceSpectrumAButton.getTextButton().onClick = [this]
+	{
+		std::vector<float> spectrum;
+		audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::SourceA, spectrum);
+		zazzDSP::FileIO::saveFloatArrayAsJson(spectrum, "SpectrumA", m_spectrumFileChooser);
+	};
+	m_saveSourceSpectrumBButton.getTextButton().onClick = [this]
+	{
+		std::vector<float> spectrum;
+		audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::SourceB, spectrum);
+		zazzDSP::FileIO::saveFloatArrayAsJson(spectrum, "SpectrumB", m_spectrumFileChooser);
+	};
+	m_saveSourceSpectrumCButton.getTextButton().onClick = [this]
+	{
+		std::vector<float> spectrum;
+		audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::SourceC, spectrum);
+		zazzDSP::FileIO::saveFloatArrayAsJson(spectrum, "SpectrumC", m_spectrumFileChooser);
+	};
+	m_saveTargetSpectrumButton.getTextButton().onClick = [this]
+	{
+		std::vector<float> spectrum;
+		audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::Target, spectrum);
+		zazzDSP::FileIO::saveFloatArrayAsJson(spectrum, "TargetSpectrum", m_spectrumFileChooser);
+	};
+
+	m_clearSourceSpectrumAButton.setBorder(10);
+	m_clearSourceSpectrumBButton.setBorder(10);
+	m_clearSourceSpectrumCButton.setBorder(10);
+	m_clearTargetSpectrumButton.setBorder(10);
+
+	m_clearSourceSpectrumAButton.setClickingTogglesState(false);
+	m_clearSourceSpectrumBButton.setClickingTogglesState(false);
+	m_clearSourceSpectrumCButton.setClickingTogglesState(false);
+	m_clearTargetSpectrumButton.setClickingTogglesState(false);
+
+	m_clearSourceSpectrumAButton.getTextButton().onClick = [this]
+	{
+		audioProcessor.clearSpectrum(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceA);
+		m_sourceTargetSpectrumCurveComponent.clearSpectrum(QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum1);
+	};
+	m_clearSourceSpectrumBButton.getTextButton().onClick = [this]
+	{
+		audioProcessor.clearSpectrum(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceB);
+		m_sourceTargetSpectrumCurveComponent.clearSpectrum(QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum2);
+	};
+	m_clearSourceSpectrumCButton.getTextButton().onClick = [this]
+	{
+		audioProcessor.clearSpectrum(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceC);
+		m_sourceTargetSpectrumCurveComponent.clearSpectrum(QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum3);
+	};
+	m_clearTargetSpectrumButton.getTextButton().onClick = [this]
+	{
+		audioProcessor.clearSpectrum(SpectrumMatchFFTAudioProcessor::SpectrumSlot::Target);
+		m_sourceTargetSpectrumCurveComponent.clearSpectrum(QuadSpectrumCurveComponent::SpectrumIndex::TargetSpectrum);
+	};
 
 	// TODO: Add logic to toggle buttons and ensure only one is active at a time
-	m_sourceSpectrumButton1.getTextButton().onClick = [this]
+	m_learnSourceSpectrumAButton.getTextButton().onClick = [this]
 	{
-		//m_sourceSpectrumButton1.getTextButton().setToggleState(true, juce::NotificationType::dontSendNotification);
-		m_sourceSpectrumButton2.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
-		m_targetSpectrumButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		//m_learnSourceSpectrumAButton.getTextButton().setToggleState(true, juce::NotificationType::dontSendNotification);
+		m_learnSourceSpectrumBButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		m_learnTargetSpectrumButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		m_learnTargetSpectrumButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
 	};
 
-	m_sourceSpectrumButton2.getTextButton().onClick = [this]
+	m_learnSourceSpectrumBButton.getTextButton().onClick = [this]
 	{
-		m_sourceSpectrumButton1.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
-		//m_sourceSpectrumButton2.getTextButton().setToggleState(true, juce::NotificationType::dontSendNotification);
-		m_targetSpectrumButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		m_learnSourceSpectrumAButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		//m_learnSourceSpectrumBButton.getTextButton().setToggleState(true, juce::NotificationType::dontSendNotification);
+		m_learnSourceSpectrumCButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		m_learnTargetSpectrumButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
 	};
 
-	m_targetSpectrumButton.getTextButton().onClick = [this]
+	m_learnSourceSpectrumCButton.getTextButton().onClick = [this]
 	{
-		m_sourceSpectrumButton1.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
-		m_sourceSpectrumButton2.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
-		//m_targetSpectrumButton.getTextButton().setToggleState(true, juce::NotificationType::dontSendNotification);
+		m_learnSourceSpectrumAButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		m_learnSourceSpectrumBButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		//m_learnSourceSpectrumCButton.getTextButton().setToggleState(true, juce::NotificationType::dontSendNotification);
+		m_learnTargetSpectrumButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
 	};
 
-	/*m_sourceSpectrumButton1.m_textButton.onClick = [this]
+	m_learnTargetSpectrumButton.getTextButton().onClick = [this]
 	{
-
+		m_learnSourceSpectrumAButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		m_learnSourceSpectrumBButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		m_learnSourceSpectrumCButton.getTextButton().setToggleState(false, juce::NotificationType::dontSendNotification);
+		//m_learnTargetSpectrumButton.getTextButton().setToggleState(true, juce::NotificationType::dontSendNotification);
 	};
 
-	m_targetSpectrumButton.m_textButton.onClick = [this]
+	m_showSourceSpectrumAButton.getTextButton().onClick = [this]
 	{
+		bool state = m_showSourceSpectrumAButton.getTextButton().getToggleState();
+		m_sourceTargetSpectrumCurveComponent.setSpectrumEnabled(QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum1, state);
+	};
+	m_showSourceSpectrumBButton.getTextButton().onClick = [this]
+	{
+		bool state = m_showSourceSpectrumBButton.getTextButton().getToggleState();
+		m_sourceTargetSpectrumCurveComponent.setSpectrumEnabled(QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum2, state);
+	};
+	m_showSourceSpectrumCButton.getTextButton().onClick = [this]
+	{
+		bool state = m_showSourceSpectrumCButton.getTextButton().getToggleState();
+		m_sourceTargetSpectrumCurveComponent.setSpectrumEnabled(QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum3, state);
+	};
+	m_showTargetSpectrumButton.getTextButton().onClick = [this]
+	{
+		bool state = m_showTargetSpectrumButton.getTextButton().getToggleState();
+		m_sourceTargetSpectrumCurveComponent.setSpectrumEnabled(QuadSpectrumCurveComponent::SpectrumIndex::TargetSpectrum, state);
+	};
 
-	};*/
 
 	setResizable(true, true);
 
@@ -129,27 +334,63 @@ SpectrumMatchFFTAudioProcessorEditor::~SpectrumMatchFFTAudioProcessorEditor()
 //==============================================================================
 void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 {
-	auto& sourceSpectrum1 = audioProcessor.getSourceSpectrum1();
+	audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::RuntimeSourceA, m_sourceSpectrumAView);
+	audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::RuntimeSourceB, m_sourceSpectrumBView);
+	audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::RuntimeSourceC, m_sourceSpectrumCView);
+	audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::RuntimeTarget, m_targetSpectrumView);
+	audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::RuntimeFilter, m_filterSpectrumView);
+
+	const auto& sourceSpectrum1 = m_sourceSpectrumAView;
+	m_sourceALabel.setColour(juce::Label::textColourId, sourceSpectrum1.empty() ? juce::Colours::red : juce::Colours::green);
 	if (!sourceSpectrum1.empty())
-	{	
-		m_sourceTargetSpectrumCurveComponent.setSpectrum(sourceSpectrum1, TrippleSpectrumCurveComponent::SpectrumIndex::SourceSpectrum1);
+	{
+		m_sourceTargetSpectrumCurveComponent.setSpectrum(sourceSpectrum1, QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum1);
+	}
+	else
+	{
+		m_sourceTargetSpectrumCurveComponent.clearSpectrum(QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum1);
 	}
 
-	auto& sourceSpectrum2 = audioProcessor.getSourceSpectrum2();
+	const auto& sourceSpectrum2 = m_sourceSpectrumBView;
+	m_sourceBLabel.setColour(juce::Label::textColourId, sourceSpectrum2.empty() ? juce::Colours::red : juce::Colours::green);
 	if (!sourceSpectrum2.empty())
 	{
-		m_sourceTargetSpectrumCurveComponent.setSpectrum(sourceSpectrum2, TrippleSpectrumCurveComponent::SpectrumIndex::SourceSpectrum2);
+		m_sourceTargetSpectrumCurveComponent.setSpectrum(sourceSpectrum2, QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum2);
+	}
+	else
+	{
+		m_sourceTargetSpectrumCurveComponent.clearSpectrum(QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum2);
 	}
 
-	auto& targetSpectrum = audioProcessor.getTargetSpectrum();
+	const auto& sourceSpectrum3 = m_sourceSpectrumCView;
+	m_sourceCLabel.setColour(juce::Label::textColourId, sourceSpectrum3.empty() ? juce::Colours::red : juce::Colours::green);
+	if (!sourceSpectrum3.empty())
+	{
+		m_sourceTargetSpectrumCurveComponent.setSpectrum(sourceSpectrum3, QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum3);
+	}
+	else
+	{
+		m_sourceTargetSpectrumCurveComponent.clearSpectrum(QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum3);
+	}
+
+	const auto& targetSpectrum = m_targetSpectrumView;
+	m_targetLabel.setColour(juce::Label::textColourId, targetSpectrum.empty() ? juce::Colours::red : juce::Colours::green);
 	if (!targetSpectrum.empty())
 	{
-		m_sourceTargetSpectrumCurveComponent.setSpectrum(targetSpectrum, TrippleSpectrumCurveComponent::SpectrumIndex::TargetSpectrum);
+		m_sourceTargetSpectrumCurveComponent.setSpectrum(targetSpectrum, QuadSpectrumCurveComponent::SpectrumIndex::TargetSpectrum);
+	}
+	else
+	{
+		m_sourceTargetSpectrumCurveComponent.clearSpectrum(QuadSpectrumCurveComponent::SpectrumIndex::TargetSpectrum);
 	}
 
-	if (!sourceSpectrum1.empty() && !targetSpectrum.empty())
+	if (!sourceSpectrum1.empty() && !targetSpectrum.empty() && !m_filterSpectrumView.empty())
 	{
-		m_filterSpectrumComponent.setSpectrum(audioProcessor.getFilterSpectrum());
+		m_filterSpectrumComponent.setSpectrum(m_filterSpectrumView);
+	}
+	else
+	{
+		m_filterSpectrumComponent.clearSpectrum();
 	}
 }
 
@@ -165,6 +406,7 @@ void SpectrumMatchFFTAudioProcessorEditor::resized()
 
 	const int pixelSize = width / CANVAS_WIDTH;
 	const int pixelSizeHalf = pixelSize / 2;
+	const int pixelSize15 = pixelSize + pixelSizeHalf;
 	const int pixelSize2 = pixelSize + pixelSize;
 	const int pixelSize3 = pixelSize2 + pixelSize;
 	const int pixelSize4 = pixelSize3 + pixelSize;
@@ -187,9 +429,35 @@ void SpectrumMatchFFTAudioProcessorEditor::resized()
 	m_ammountSlider.setSize(pixelSize3, pixelSize4);
 	m_volumeSlider.setSize(pixelSize3, pixelSize4);
 
-	m_sourceSpectrumButton1.setSize(pixelSize3, pixelSize);
-	m_sourceSpectrumButton2.setSize(pixelSize3, pixelSize);
-	m_targetSpectrumButton.setSize(pixelSize3, pixelSize);
+	m_sourceALabel.setSize(pixelSize15, pixelSize);
+	m_sourceBLabel.setSize(pixelSize15, pixelSize);
+	m_sourceCLabel.setSize(pixelSize15, pixelSize);
+	m_targetLabel.setSize(pixelSize15, pixelSize);
+
+	m_learnSourceSpectrumAButton.setSize(pixelSize15, pixelSize);
+	m_learnSourceSpectrumBButton.setSize(pixelSize15, pixelSize);
+	m_learnSourceSpectrumCButton.setSize(pixelSize15, pixelSize);
+	m_learnTargetSpectrumButton.setSize(pixelSize15, pixelSize);
+
+	m_showSourceSpectrumAButton.setSize(pixelSize, pixelSize);
+	m_showSourceSpectrumBButton.setSize(pixelSize, pixelSize);
+	m_showSourceSpectrumCButton.setSize(pixelSize, pixelSize);
+	m_showTargetSpectrumButton.setSize(pixelSize, pixelSize);
+
+	m_loadSourceSpectrumAButton.setSize(pixelSize15, pixelSize);
+	m_loadSourceSpectrumBButton.setSize(pixelSize15, pixelSize);
+	m_loadSourceSpectrumCButton.setSize(pixelSize15, pixelSize);
+	m_loadTargetSpectrumButton.setSize(pixelSize15, pixelSize);
+
+	m_saveSourceSpectrumAButton.setSize(pixelSize15, pixelSize);
+	m_saveSourceSpectrumBButton.setSize(pixelSize15, pixelSize);
+	m_saveSourceSpectrumCButton.setSize(pixelSize15, pixelSize);
+	m_saveTargetSpectrumButton.setSize(pixelSize15, pixelSize);
+
+	m_clearSourceSpectrumAButton.setSize(pixelSize, pixelSize);
+	m_clearSourceSpectrumBButton.setSize(pixelSize, pixelSize);
+	m_clearSourceSpectrumCButton.setSize(pixelSize, pixelSize);
+	m_clearTargetSpectrumButton.setSize(pixelSize, pixelSize);
 
 	//Set position
 	const int row1 = 0;
@@ -197,19 +465,24 @@ void SpectrumMatchFFTAudioProcessorEditor::resized()
 	const int row3 = row2 + pixelSize;
 	const int row4 = row3 + pixelSize5;
 	const int row5 = row4 + pixelSize;
-	const int row6 = row5 + pixelSize5;
-	const int row7 = row6 + pixelSize;
+	const int row6 = row5 + pixelSize;
+	const int row7 = row6 + pixelSize5;
+	const int row8 = row7 + pixelSize;
 
 
 	const int column1 = 0;
 	const int column2 = column1 + pixelSize;
-	const int column3 = column2 + pixelSize3;
-	const int column4 = column3 + pixelSize3;
-	const int column5 = column4 + pixelSize3;
-	const int column6 = column5 + pixelSize3;
-	const int column7 = column6 + pixelSize3;
+	const int column3 = column2 + pixelSize2;
+	const int column4 = column3 + pixelSize15;
+	const int column5 = column4 + pixelSize15;
+	const int column6 = column5 + pixelSize15;
+	const int column7 = column6 + pixelSize2 + pixelSizeHalf;
 	const int column8 = column7 + pixelSize3;
 	const int column9 = column8 + pixelSize3;
+	const int column10 = column9 + pixelSize3;
+	const int column11 = column10 + pixelSize3;
+	const int column12 = column11 + pixelSize3;
+	const int column13 = column12 + pixelSize3;
 
 	m_pluginLabel.setTopLeftPosition(column1, row1);
 
@@ -217,19 +490,51 @@ void SpectrumMatchFFTAudioProcessorEditor::resized()
 	
 	m_sourceTargetSpectrumCurveComponent.setTopLeftPosition(column2, row3);
 
-	m_spectrumDiffGroupLabel.setTopLeftPosition(column1, row4);
+	const int widthHalf = width / 2;
+	m_showSourceSpectrumAButton.setTopLeftPosition(widthHalf - pixelSize2, row4);
+	m_showSourceSpectrumBButton.setTopLeftPosition(widthHalf - pixelSize, row4);
+	m_showSourceSpectrumCButton.setTopLeftPosition(widthHalf, row4);
+	m_showTargetSpectrumButton.setTopLeftPosition(widthHalf + pixelSize, row4);
 
-	m_filterSpectrumComponent.setTopLeftPosition(column2, row5);
+	m_spectrumDiffGroupLabel.setTopLeftPosition(column1, row5);
 
-	m_sourceSpectrumButton1.setTopLeftPosition	(column2, row7 + pixelSizeHalf);
-	m_sourceSpectrumButton2.setTopLeftPosition	(column2, row7 + pixelSize + pixelSizeHalf);
-	m_targetSpectrumButton.setTopLeftPosition	(column2, row7 + pixelSize2 + pixelSizeHalf);
+	m_filterSpectrumComponent.setTopLeftPosition(column2, row6);
 
-	m_highPassFilterSlider.setTopLeftPosition	(column3, row7);
-	m_lowPassFilterSlider.setTopLeftPosition	(column4, row7);
-	m_frequencyShiftSlider.setTopLeftPosition	(column5, row7);
-	m_resolutionSlider.setTopLeftPosition		(column6, row7);
-	m_blendSlider.setTopLeftPosition			(column7, row7);
-	m_ammountSlider.setTopLeftPosition			(column8, row7);
-	m_volumeSlider.setTopLeftPosition			(column9, row7);
+	const int subRow1 = row8;
+	const int subRow2 = subRow1 + pixelSize;
+	const int subRow3 = subRow2 + pixelSize;
+	const int subRow4 = subRow3 + pixelSize;
+
+	m_sourceALabel.setTopLeftPosition(column2, subRow1);
+	m_sourceBLabel.setTopLeftPosition(column2, subRow2);
+	m_sourceCLabel.setTopLeftPosition(column2, subRow3);
+	m_targetLabel.setTopLeftPosition(column2, subRow4);
+
+	m_learnSourceSpectrumAButton.setTopLeftPosition	(column3, subRow1);
+	m_learnSourceSpectrumBButton.setTopLeftPosition	(column3, subRow2);
+	m_learnSourceSpectrumCButton.setTopLeftPosition	(column3, subRow3);
+	m_learnTargetSpectrumButton.setTopLeftPosition	(column3, subRow4);
+
+	m_loadSourceSpectrumAButton.setTopLeftPosition(column4, subRow1);
+	m_loadSourceSpectrumBButton.setTopLeftPosition(column4, subRow2);
+	m_loadSourceSpectrumCButton.setTopLeftPosition(column4, subRow3);
+	m_loadTargetSpectrumButton.setTopLeftPosition(column4, subRow4);
+
+	m_saveSourceSpectrumAButton.setTopLeftPosition(column5, subRow1);
+	m_saveSourceSpectrumBButton.setTopLeftPosition(column5, subRow2);
+	m_saveSourceSpectrumCButton.setTopLeftPosition(column5, subRow3);
+	m_saveTargetSpectrumButton.setTopLeftPosition(column5, subRow4);
+
+	m_clearSourceSpectrumAButton.setTopLeftPosition(column6, subRow1);
+	m_clearSourceSpectrumBButton.setTopLeftPosition(column6, subRow2);
+	m_clearSourceSpectrumCButton.setTopLeftPosition(column6, subRow3);
+	m_clearTargetSpectrumButton.setTopLeftPosition(column6, subRow4);
+
+	m_highPassFilterSlider.setTopLeftPosition	(column7, row8);
+	m_lowPassFilterSlider.setTopLeftPosition	(column8, row8);
+	m_frequencyShiftSlider.setTopLeftPosition	(column9, row8);
+	m_resolutionSlider.setTopLeftPosition		(column10, row8);
+	m_blendSlider.setTopLeftPosition			(column11, row8);
+	m_ammountSlider.setTopLeftPosition			(column12, row8);
+	m_volumeSlider.setTopLeftPosition			(column13, row8);
 }

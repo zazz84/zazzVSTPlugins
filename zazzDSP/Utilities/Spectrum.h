@@ -623,4 +623,43 @@ namespace zazzDSP
 				phaseWindowSize);  // Use window-based phase averaging
 		}
 	};
+
+	inline std::vector<float> convertSpectrumSampleRate(
+		const std::vector<float>& sourceSpectrum,
+		double sourceSampleRate,
+		double targetSampleRate)
+	{
+		if (sourceSpectrum.empty() || sourceSampleRate <= 0.0 || targetSampleRate <= 0.0)
+			return {};
+
+		if (sourceSampleRate == targetSampleRate)
+			return sourceSpectrum;
+
+		const size_t sourceBins = sourceSpectrum.size();
+		const size_t targetBins = sourceBins; // keep same bin count, just remap frequency axis
+
+		std::vector<float> targetSpectrum(targetBins);
+
+		const double sourceMaxFreq = sourceSampleRate * 0.5;
+		const double targetMaxFreq = targetSampleRate * 0.5;
+
+		for (size_t i = 0; i < targetBins; ++i)
+		{
+			const double targetFreq = (double)i / (double)(targetBins - 1) * targetMaxFreq;
+
+			// Map target frequency back into source frequency space
+			const double sourcePos = targetFreq / sourceMaxFreq * (double)(sourceBins - 1);
+
+			const size_t leftIndex = (size_t)std::floor(sourcePos);
+			const size_t rightIndex = std::min(leftIndex + 1, sourceBins - 1);
+			const double frac = sourcePos - (double)leftIndex;
+
+			const float leftValue = sourceSpectrum[leftIndex];
+			const float rightValue = sourceSpectrum[rightIndex];
+
+			targetSpectrum[i] = (float)(leftValue + (rightValue - leftValue) * frac);
+		}
+
+		return targetSpectrum;
+	}
 }

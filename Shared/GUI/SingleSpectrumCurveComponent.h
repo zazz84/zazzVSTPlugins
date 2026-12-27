@@ -23,6 +23,15 @@ public:
 		repaint();
 	}
 
+	void clearSpectrum()
+	{
+		if (m_spectrum.empty())
+			return;
+
+		m_spectrum.clear();
+		repaint();
+	}
+
 protected:
 	void drawSpectrum(juce::Graphics& g, juce::Rectangle<float> area) override
 	{

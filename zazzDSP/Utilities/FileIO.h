@@ -1,14 +1,131 @@
 ﻿#pragma once
 
 #include <JuceHeader.h>
-#include <memory>
+#include <cmath>
 #include <functional>
+#include <memory>
+#include <vector>
 
 namespace zazzDSP
 {
     class FileIO
     {
     public:
+        /**
+            Opens an asynchronous save chooser and writes the supplied values as a JSON numeric array.
+            The suggested filename is placed in the user's Documents folder and receives a .json
+            extension if the chosen path has none. Cancelling leaves the file unchanged; write failures
+            are reported in an alert. The chooser must remain alive until its callback completes.
+        */
+        static void saveFloatArrayAsJson(
+            const std::vector<float>& values,
+            const juce::String& suggestedFileName,
+            std::unique_ptr<juce::FileChooser>& chooser)
+        {
+            juce::Array<juce::var> jsonValues;
+            for (const auto value : values)
+            {
+                jsonValues.add(static_cast<double>(value));
+            }
+
+            const auto jsonText = juce::JSON::toString(juce::var(jsonValues), true);
+            const auto suggestedFile = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                .getChildFile(suggestedFileName + ".json");
+
+            chooser = std::make_unique<juce::FileChooser>(
+                "Save spectrum as JSON...",
+                suggestedFile,
+                "*.json");
+
+            chooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                [jsonText](const juce::FileChooser& fileChooser)
+                {
+                    auto file = fileChooser.getResult();
+                    if (file == juce::File{})
+                    {
+                        return;
+                    }
+
+                    if (file.getFileExtension().isEmpty())
+                    {
+                        file = file.withFileExtension(".json");
+                    }
+
+                    if (!file.replaceWithText(jsonText))
+                    {
+                        showFileError("Could not save spectrum file:\n" + file.getFullPathName());
+                    }
+                });
+        }
+
+        /**
+            Opens an asynchronous chooser for a JSON file containing a single numeric array, for example
+            [0.1, 0.25, 0.5]. Values must be finite and convertible to float. When expectedArraySize is
+            positive, non-empty arrays must have exactly that many elements; empty arrays are accepted
+            to represent a cleared spectrum. onLoaded is called only after the entire file validates,
+            and receives ownership of the parsed values. Cancelling or invalid input does not call it.
+            The chooser must remain alive until its callback completes.
+        */
+        static void loadFloatArrayFromJson(
+            std::unique_ptr<juce::FileChooser>& chooser,
+            std::function<void(std::vector<float>)> onLoaded,
+            int expectedArraySize = 0)
+        {
+            chooser = std::make_unique<juce::FileChooser>(
+                "Load spectrum JSON...",
+                juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
+                "*.json");
+
+            chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                [onLoaded = std::move(onLoaded), expectedArraySize](const juce::FileChooser& fileChooser)
+                {
+                    const auto file = fileChooser.getResult();
+                    if (file == juce::File{})
+                    {
+                        return;
+                    }
+
+                    const auto parsedJson = juce::JSON::parse(file);
+                    if (!parsedJson.isArray())
+                    {
+                        showFileError("The selected file does not contain a JSON array:\n" + file.getFullPathName());
+                        return;
+                    }
+
+                    std::vector<float> values;
+                    const auto* jsonValues = parsedJson.getArray();
+                    if (expectedArraySize > 0 && !jsonValues->isEmpty() && jsonValues->size() != expectedArraySize)
+                    {
+                        showFileError("The selected spectrum file has an unexpected number of bins:\n" + file.getFullPathName());
+                        return;
+                    }
+
+                    values.reserve(static_cast<size_t>(jsonValues->size()));
+                    for (const auto& value : *jsonValues)
+                    {
+                        if (!value.isInt() && !value.isInt64() && !value.isDouble())
+                        {
+                            showFileError("The selected spectrum file contains a non-numeric value:\n" + file.getFullPathName());
+                            return;
+                        }
+
+                        const auto floatValue = static_cast<float>(static_cast<double>(value));
+                        if (!std::isfinite(floatValue))
+                        {
+                            showFileError("The selected spectrum file contains an invalid value:\n" + file.getFullPathName());
+                            return;
+                        }
+
+                        values.push_back(floatValue);
+                    }
+
+                    if (onLoaded)
+                    {
+                        onLoaded(std::move(values));
+                    }
+                });
+        }
+
         static void openWavFile(
             juce::AudioBuffer<float>& buffer,
             int& sampleRate,
@@ -133,6 +250,14 @@ namespace zazzDSP
         }
 
     private:
+        static void showFileError(const juce::String& message)
+        {
+            juce::AlertWindow::showMessageBoxAsync(
+                juce::AlertWindow::WarningIcon,
+                "File Error",
+                message);
+        }
+
         FileIO() = default;
     };
 

@@ -24,7 +24,7 @@
 #include "../../../zazzVSTPlugins/Shared/GUI/PluginNameComponent.h"
 #include "../../../zazzVSTPlugins/Shared/GUI/GroupLabelComponent.h"
 #include "../../../zazzVSTPlugins/Shared/GUI/SingleSpectrumCurveComponent.h"
-#include "../../../zazzVSTPlugins/Shared/GUI/DualSpectrumCurveComponent.h"
+#include "../../../zazzVSTPlugins/Shared/GUI/QuadSpectrumCurveComponent.h"
 
 //==============================================================================
 class SpectrumMatchFFTAudioProcessorEditor : public juce::AudioProcessorEditor, juce::Timer
@@ -33,8 +33,8 @@ public:
     SpectrumMatchFFTAudioProcessorEditor (SpectrumMatchFFTAudioProcessor&, juce::AudioProcessorValueTreeState&);
     ~SpectrumMatchFFTAudioProcessorEditor() override;
 
-	static const int CANVAS_WIDTH = 1 + 24 + 1;
-	static const int CANVAS_HEIGHT = 2 + 1 + 5 + 1 + 5 + 1 + 4 + 1;
+	static const int CANVAS_WIDTH = 1 + 30 + 1;
+	static const int CANVAS_HEIGHT = 2 + 1 + 5 + 1 + 1 + 5 + 1 + 4 + 1;
 	
 	//==============================================================================
 	void timerCallback() override;
@@ -54,7 +54,7 @@ protected:
 	GroupLabelComponent m_spectrumGroupLabel;
 	GroupLabelComponent m_spectrumDiffGroupLabel;
 
-	TrippleSpectrumCurveComponent m_sourceTargetSpectrumCurveComponent;
+	QuadSpectrumCurveComponent m_sourceTargetSpectrumCurveComponent;
 	SingleSpectrumCurveComponent m_filterSpectrumComponent;
 
 	ModernRotarySlider m_lowPassFilterSlider;
@@ -65,9 +65,42 @@ protected:
 	ModernRotarySlider m_ammountSlider;
 	ModernRotarySlider m_volumeSlider;
 
-	ModernTextButton m_sourceSpectrumButton1;
-	ModernTextButton m_sourceSpectrumButton2;
-	ModernTextButton m_targetSpectrumButton;
+	ModernTextButton m_learnSourceSpectrumAButton;
+	ModernTextButton m_learnSourceSpectrumBButton;
+	ModernTextButton m_learnSourceSpectrumCButton;
+	ModernTextButton m_learnTargetSpectrumButton;
+
+	ModernTextButton m_showSourceSpectrumAButton;
+	ModernTextButton m_showSourceSpectrumBButton;
+	ModernTextButton m_showSourceSpectrumCButton;
+	ModernTextButton m_showTargetSpectrumButton;
+
+	ModernTextButton m_loadSourceSpectrumAButton;
+	ModernTextButton m_loadSourceSpectrumBButton;
+	ModernTextButton m_loadSourceSpectrumCButton;
+	ModernTextButton m_loadTargetSpectrumButton;
+
+	ModernTextButton m_saveSourceSpectrumAButton;
+	ModernTextButton m_saveSourceSpectrumBButton;
+	ModernTextButton m_saveSourceSpectrumCButton;
+	ModernTextButton m_saveTargetSpectrumButton;
+
+	std::unique_ptr<juce::FileChooser> m_spectrumFileChooser;
+	std::vector<float> m_sourceSpectrumAView;
+	std::vector<float> m_sourceSpectrumBView;
+	std::vector<float> m_sourceSpectrumCView;
+	std::vector<float> m_targetSpectrumView;
+	std::vector<float> m_filterSpectrumView;
+
+	ModernTextButton m_clearSourceSpectrumAButton;
+	ModernTextButton m_clearSourceSpectrumBButton;
+	ModernTextButton m_clearSourceSpectrumCButton;
+	ModernTextButton m_clearTargetSpectrumButton;
+
+	juce::Label m_sourceALabel;
+	juce::Label m_sourceBLabel;
+	juce::Label m_sourceCLabel;
+	juce::Label m_targetLabel;
 
 	juce::Colour darkColor = juce::Colour::fromRGB(40, 42, 46);
 	juce::Colour lightColor = juce::Colour::fromRGB(68, 68, 68);
