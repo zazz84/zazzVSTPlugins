@@ -45,20 +45,35 @@ public:
 	{
 		g.fillAll(juce::Colours::black);
 
-		constexpr int leftMargin = 20;
-		constexpr int bottomMargin = 10;
-		constexpr int topMargin = 20;
-		constexpr int rightMargin = 30;
-
-		auto plotArea = getLocalBounds()
-			.reduced(rightMargin, topMargin)
-			.withTrimmedLeft(leftMargin)
-			.withTrimmedBottom(bottomMargin)
-			.toFloat();
-
+		const auto plotArea = getPlotArea();
 		drawGrid(g, plotArea);
 		drawAxes(g, plotArea);
 		drawSpectrum(g, plotArea);
+		drawCursorFrequency(g, plotArea);
+	}
+
+	void mouseEnter(const juce::MouseEvent& event) override
+	{
+		updateCursorPosition(event.position);
+	}
+
+	void mouseMove(const juce::MouseEvent& event) override
+	{
+		updateCursorPosition(event.position);
+	}
+
+	void mouseDrag(const juce::MouseEvent& event) override
+	{
+		updateCursorPosition(event.position);
+	}
+
+	void mouseExit(const juce::MouseEvent&) override
+	{
+		if (m_cursorVisible)
+		{
+			m_cursorVisible = false;
+			repaint();
+		}
 	}
 
 protected:
@@ -85,6 +100,61 @@ protected:
 
 		return area.getBottom() - norm * area.getHeight();
 	}
+	juce::Rectangle<float> getPlotArea() const
+	{
+		constexpr int leftMargin = 20;
+		constexpr int bottomMargin = 10;
+		constexpr int topMargin = 20;
+		constexpr int rightMargin = 30;
+
+		return getLocalBounds()
+			.reduced(rightMargin, topMargin)
+			.withTrimmedLeft(leftMargin)
+			.withTrimmedBottom(bottomMargin)
+			.toFloat();
+	}
+	void updateCursorPosition(juce::Point<float> position)
+	{
+		const auto plotArea = getPlotArea();
+		const bool isInsidePlot = plotArea.contains(position)
+			&& plotArea.getWidth() > 0.0f
+			&& m_logMax > m_logMin;
+
+		if (isInsidePlot == m_cursorVisible
+			&& (!isInsidePlot || position.x == m_cursorX))
+			return;
+
+		m_cursorVisible = isInsidePlot;
+		m_cursorX = position.x;
+		repaint();
+	}
+	void drawCursorFrequency(juce::Graphics& g, const juce::Rectangle<float>& area) const
+	{
+		if (!m_cursorVisible)
+			return;
+
+		const float normalizedX = (m_cursorX - area.getX()) / area.getWidth();
+		const float frequency = std::pow(10.0f,
+			m_logMin + normalizedX * (m_logMax - m_logMin));
+		const float x = m_cursorX;
+
+		g.setColour(juce::Colours::darkgrey);
+		g.drawVerticalLine(static_cast<int>(std::round(x)), area.getY(), area.getBottom());
+
+		const juce::String label = juce::String(frequency, 2) + " Hz";
+		g.setFont(10.0f);
+		const float labelWidth = static_cast<float>(g.getCurrentFont().getStringWidth(label)) + 8.0f;
+		const float labelHeight = 16.0f;
+		const float labelX = juce::jlimit(0.0f,
+			juce::jmax(0.0f, static_cast<float>(getWidth()) - labelWidth),
+			x + 5.0f <= getWidth() - labelWidth ? x + 5.0f : x - labelWidth - 5.0f);
+		const juce::Rectangle<float> labelBounds(labelX, 1.0f, labelWidth, labelHeight);
+
+		g.setColour(juce::Colours::black.withAlpha(0.85f));
+		g.fillRoundedRectangle(labelBounds, 3.0f);
+		g.setColour(juce::Colours::white);
+		g.drawText(label, labelBounds.toNearestInt(), juce::Justification::centred);
+	}
 	void updateFirstAndLastBin()
 	{
 		const float temp = (float)m_fftSize / (float)m_sampleRate;
@@ -96,7 +166,7 @@ protected:
 		g.setColour(juce::Colours::darkgrey);
 
 		// Horizontal lines (dB)
-		constexpr int numYTicks = 5;
+		constexpr int numYTicks = 6;
 		for (int i = 1; i < numYTicks; ++i)
 		{
 			float y = area.getBottom() - i * area.getHeight() / numYTicks;
@@ -121,7 +191,7 @@ protected:
 		g.setFont(10.0f);
 
 		// ==== Y AXIS (dB) ====
-		constexpr int numYTicks = 5;
+		constexpr int numYTicks = 6;
 		for (int i = 0; i <= numYTicks; ++i)
 		{
 			float norm = (float)i / numYTicks;
@@ -172,6 +242,9 @@ protected:
 	int m_fftSize = 256;
 	int m_firstBin = 1;
 	int m_lastBin = 106;
+
+	float m_cursorX = 0.0f;
+	bool m_cursorVisible = false;
 
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BaseSpectrumCurveComponent)
 };

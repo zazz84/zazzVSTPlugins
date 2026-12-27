@@ -521,7 +521,7 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
 	: juce::AudioProcessorEditor(&processor),
 	  m_audioProcessor(processor),
 	  m_pluginLabel("zazz::SpectrumMatchFFT"),
-	  m_finalSpectrumGroupLabel("Final Filter Spectrum")
+	  m_finalSpectrumGroupLabel("Final Filter Curve")
 {
 	addAndMakeVisible(m_pluginLabel);
 	addAndMakeVisible(m_finalSpectrumGroupLabel);
