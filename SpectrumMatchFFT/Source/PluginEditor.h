@@ -19,10 +19,6 @@
 
 #include <JuceHeader.h>
 #include "PluginProcessor.h"
-#include "../../../zazzVSTPlugins/Shared/GUI/ModernTextButton.h"
-#include "../../../zazzVSTPlugins/Shared/GUI/ModernRotarySlider.h"
-#include "../../../zazzVSTPlugins/Shared/GUI/PluginNameComponent.h"
-#include "../../../zazzVSTPlugins/Shared/GUI/GroupLabelComponent.h"
 #include "../../../zazzVSTPlugins/Shared/GUI/SingleSpectrumCurveComponent.h"
 #include "../../../zazzVSTPlugins/Shared/GUI/QuadSpectrumCurveComponent.h"
 
@@ -54,48 +50,47 @@ private:
 	juce::AudioProcessorValueTreeState& valueTreeState;
 	const size_t m_instanceIndex;
 
-	GroupLabelComponent m_spectrumGroupLabel;
-	GroupLabelComponent m_spectrumDiffGroupLabel;
+	zazzGUI::GroupLabel m_spectrumGroupLabel;
+	zazzGUI::GroupLabel m_spectrumDiffGroupLabel;
 	QuadSpectrumCurveComponent m_sourceTargetSpectrumCurveComponent;
 	SingleSpectrumCurveComponent m_filterSpectrumComponent;
-	ModernRotarySlider m_lowPassFilterSlider;
-	ModernRotarySlider m_highPassFilterSlider;
-	ModernRotarySlider m_frequencyShiftSlider;
-	ModernRotarySlider m_resolutionSlider;
-	ModernRotarySlider m_blendSlider;
-	ModernRotarySlider m_ammountSlider;
-	ModernRotarySlider m_volumeSlider;
-	ModernTextButton m_learnSourceSpectrumAButton;
-	ModernTextButton m_learnSourceSpectrumBButton;
-	ModernTextButton m_learnSourceSpectrumCButton;
-	ModernTextButton m_learnTargetSpectrumButton;
-	ModernTextButton m_showSourceSpectrumAButton;
-	ModernTextButton m_showSourceSpectrumBButton;
-	ModernTextButton m_showSourceSpectrumCButton;
-	ModernTextButton m_showTargetSpectrumButton;
-	ModernTextButton m_loadSourceSpectrumAButton;
-	ModernTextButton m_loadSourceSpectrumBButton;
-	ModernTextButton m_loadSourceSpectrumCButton;
-	ModernTextButton m_loadTargetSpectrumButton;
-	ModernTextButton m_saveSourceSpectrumAButton;
-	ModernTextButton m_saveSourceSpectrumBButton;
-	ModernTextButton m_saveSourceSpectrumCButton;
-	ModernTextButton m_saveTargetSpectrumButton;
+	zazzGUI::RotarySlider m_lowPassFilterSlider;
+	zazzGUI::RotarySlider m_highPassFilterSlider;
+	zazzGUI::RotarySlider m_frequencyShiftSlider;
+	zazzGUI::RotarySlider m_resolutionSlider;
+	zazzGUI::RotarySlider m_blendSlider;
+	zazzGUI::RotarySlider m_ammountSlider;
+	zazzGUI::RotarySlider m_volumeSlider;
+	zazzGUI::TextButton m_learnSourceSpectrumAButton;
+	zazzGUI::TextButton m_learnSourceSpectrumBButton;
+	zazzGUI::TextButton m_learnSourceSpectrumCButton;
+	zazzGUI::TextButton m_learnTargetSpectrumButton;
+	zazzGUI::TextButton m_showSourceSpectrumAButton;
+	zazzGUI::TextButton m_showSourceSpectrumBButton;
+	zazzGUI::TextButton m_showSourceSpectrumCButton;
+	zazzGUI::TextButton m_showTargetSpectrumButton;
+	zazzGUI::TextButton m_loadSourceSpectrumAButton;
+	zazzGUI::TextButton m_loadSourceSpectrumBButton;
+	zazzGUI::TextButton m_loadSourceSpectrumCButton;
+	zazzGUI::TextButton m_loadTargetSpectrumButton;
+	zazzGUI::TextButton m_saveSourceSpectrumAButton;
+	zazzGUI::TextButton m_saveSourceSpectrumBButton;
+	zazzGUI::TextButton m_saveSourceSpectrumCButton;
+	zazzGUI::TextButton m_saveTargetSpectrumButton;
 	std::unique_ptr<juce::FileChooser> m_spectrumFileChooser;
 	std::vector<float> m_sourceSpectrumAView;
 	std::vector<float> m_sourceSpectrumBView;
 	std::vector<float> m_sourceSpectrumCView;
 	std::vector<float> m_targetSpectrumView;
 	std::vector<float> m_filterSpectrumView;
-	ModernTextButton m_clearSourceSpectrumAButton;
-	ModernTextButton m_clearSourceSpectrumBButton;
-	ModernTextButton m_clearSourceSpectrumCButton;
-	ModernTextButton m_clearTargetSpectrumButton;
+	zazzGUI::TextButton m_clearSourceSpectrumAButton;
+	zazzGUI::TextButton m_clearSourceSpectrumBButton;
+	zazzGUI::TextButton m_clearSourceSpectrumCButton;
+	zazzGUI::TextButton m_clearTargetSpectrumButton;
 	juce::Label m_sourceALabel;
 	juce::Label m_sourceBLabel;
 	juce::Label m_sourceCLabel;
 	juce::Label m_targetLabel;
-	juce::Colour darkColor = juce::Colour::fromRGB(40, 42, 46);
 
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SpectrumMatchFFTInstanceEditor)
 };
@@ -114,11 +109,10 @@ private:
 	SpectrumMatchFFTAudioProcessor& m_audioProcessor;
 	std::vector<std::unique_ptr<SpectrumMatchFFTInstanceEditor>> m_instanceEditors;
 	std::vector<float> m_finalSpectrumView;
-	PluginNameComponent m_pluginLabel;
-	GroupLabelComponent m_finalSpectrumGroupLabel;
+	zazzGUI::PluginName m_pluginLabel;
+	zazzGUI::GroupLabel m_finalSpectrumGroupLabel;
 	SingleSpectrumCurveComponent m_finalSpectrumComponent;
 	juce::TabbedComponent m_tabs{ juce::TabbedButtonBar::TabsAtTop };
-	juce::Colour darkColor = juce::Colour::fromRGB(40, 42, 46);
 
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SpectrumMatchFFTAudioProcessorEditor)
 };

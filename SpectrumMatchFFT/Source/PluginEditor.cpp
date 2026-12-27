@@ -378,7 +378,7 @@ void SpectrumMatchFFTInstanceEditor::timerCallback()
 
 void SpectrumMatchFFTInstanceEditor::paint(juce::Graphics& g)
 {
-	g.fillAll(darkColor);
+	g.fillAll(zazzGUI::Colors::darkColor);
 }
 
 void SpectrumMatchFFTInstanceEditor::resized()
@@ -535,7 +535,7 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
 	for (size_t instanceIndex = 0; instanceIndex < processor.getNumMatchInstances(); ++instanceIndex)
 	{
 		auto instanceEditor = std::make_unique<SpectrumMatchFFTInstanceEditor>(processor, valueTreeState, instanceIndex);
-		m_tabs.addTab("Spectrum Match " + juce::String(static_cast<int>(instanceIndex + 1)), darkColor,
+		m_tabs.addTab("Spectrum Match " + juce::String(static_cast<int>(instanceIndex + 1)), zazzGUI::Colors::darkColor,
 			instanceEditor.get(), false);
 		m_instanceEditors.push_back(std::move(instanceEditor));
 	}
@@ -574,7 +574,7 @@ void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 
 void SpectrumMatchFFTAudioProcessorEditor::paint(juce::Graphics& graphics)
 {
-	graphics.fillAll(darkColor);
+	graphics.fillAll(zazzGUI::Colors::darkColor);
 }
 
 void SpectrumMatchFFTAudioProcessorEditor::resized()
