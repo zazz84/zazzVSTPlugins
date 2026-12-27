@@ -20,47 +20,45 @@
 #include "../../zazzDSP/Utilities/FileIO.h"
 
 //==============================================
-SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (SpectrumMatchFFTAudioProcessor& p, juce::AudioProcessorValueTreeState& vts)
-    : AudioProcessorEditor (&p),
-	audioProcessor (p),
+SpectrumMatchFFTInstanceEditor::SpectrumMatchFFTInstanceEditor(SpectrumMatchFFTAudioProcessor& p, juce::AudioProcessorValueTreeState& vts, size_t instanceIndex)
+	: audioProcessor(p),
+	spectrumProcessor(p.getSpectrumMatchFFT(instanceIndex)),
 	valueTreeState(vts),
-	m_lowPassFilterSlider	(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::LowPassFilter], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::LowPassFilter], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::LowPassFilter]),
-	m_highPassFilterSlider	(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::HighPassFilter], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::HighPassFilter], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::HighPassFilter]),
-	m_frequencyShiftSlider	(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::FrequencyShift], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::FrequencyShift], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::FrequencyShift]),
-	m_resolutionSlider		(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::Resolution], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Resolution], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Resolution]),
-	m_blendSlider			(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::Blend], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Blend], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Blend]),
-	m_ammountSlider			(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::Ammount], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Ammount], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Ammount]),
-	m_volumeSlider			(vts,	SpectrumMatchFFTAudioProcessor::paramsNames[SpectrumMatchFFTAudioProcessor::Parameters::Volume], SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Volume], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Volume]),
-	m_learnSourceSpectrumAButton(vts, "Learn", "Learn Source"),
-	m_learnSourceSpectrumBButton(vts, "Learn", "Learn Source B"),
-	m_learnSourceSpectrumCButton(vts, "Learn", "Learn Source C"),
-	m_learnTargetSpectrumButton(vts, "Learn", "Learn Target"),
+	m_instanceIndex(instanceIndex),
+	m_lowPassFilterSlider(vts, SpectrumMatchFFTAudioProcessor::getParameterID(SpectrumMatchFFTAudioProcessor::Parameters::LowPassFilter, instanceIndex).toStdString(), SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::LowPassFilter], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::LowPassFilter]),
+	m_highPassFilterSlider(vts, SpectrumMatchFFTAudioProcessor::getParameterID(SpectrumMatchFFTAudioProcessor::Parameters::HighPassFilter, instanceIndex).toStdString(), SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::HighPassFilter], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::HighPassFilter]),
+	m_frequencyShiftSlider(vts, SpectrumMatchFFTAudioProcessor::getParameterID(SpectrumMatchFFTAudioProcessor::Parameters::FrequencyShift, instanceIndex).toStdString(), SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::FrequencyShift], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::FrequencyShift]),
+	m_resolutionSlider(vts, SpectrumMatchFFTAudioProcessor::getParameterID(SpectrumMatchFFTAudioProcessor::Parameters::Resolution, instanceIndex).toStdString(), SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Resolution], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Resolution]),
+	m_blendSlider(vts, SpectrumMatchFFTAudioProcessor::getParameterID(SpectrumMatchFFTAudioProcessor::Parameters::Blend, instanceIndex).toStdString(), SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Blend], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Blend]),
+	m_ammountSlider(vts, SpectrumMatchFFTAudioProcessor::getParameterID(SpectrumMatchFFTAudioProcessor::Parameters::Ammount, instanceIndex).toStdString(), SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Ammount], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Ammount]),
+	m_volumeSlider(vts, SpectrumMatchFFTAudioProcessor::getParameterID(SpectrumMatchFFTAudioProcessor::Parameters::Volume, instanceIndex).toStdString(), SpectrumMatchFFTAudioProcessor::paramsUnitNames[SpectrumMatchFFTAudioProcessor::Parameters::Volume], SpectrumMatchFFTAudioProcessor::labelNames[SpectrumMatchFFTAudioProcessor::Parameters::Volume]),
+	m_learnSourceSpectrumAButton(vts, "Learn", SpectrumMatchFFTAudioProcessor::getLearnParameterID(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceA, instanceIndex).toStdString()),
+	m_learnSourceSpectrumBButton(vts, "Learn", SpectrumMatchFFTAudioProcessor::getLearnParameterID(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceB, instanceIndex).toStdString()),
+	m_learnSourceSpectrumCButton(vts, "Learn", SpectrumMatchFFTAudioProcessor::getLearnParameterID(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceC, instanceIndex).toStdString()),
+	m_learnTargetSpectrumButton(vts, "Learn", SpectrumMatchFFTAudioProcessor::getLearnParameterID(SpectrumMatchFFTAudioProcessor::SpectrumSlot::Target, instanceIndex).toStdString()),
 	m_spectrumGroupLabel("Source A + Source B + Source C + Target"),
 	m_spectrumDiffGroupLabel("Filter Curve"),
-	m_pluginLabel("zazz::SpectrumMatchFFT"),
-	m_showSourceSpectrumAButton(vts, "A"),
-    m_showSourceSpectrumBButton(vts, "B"),
-    m_showSourceSpectrumCButton(vts, "C"),
-    m_showTargetSpectrumButton(vts, "T"),
-	m_loadSourceSpectrumAButton(vts, "Load", "Load Source A"),
-	m_loadSourceSpectrumBButton(vts, "Load", "Load Source B"),
-	m_loadSourceSpectrumCButton(vts, "Load", "Load Source C"),
-	m_loadTargetSpectrumButton(vts, "Load", "Load Target"),
-	m_saveSourceSpectrumAButton(vts, "Save", "Save Source A"),
-	m_saveSourceSpectrumBButton(vts, "Save", "Save Source B"),
-	m_saveSourceSpectrumCButton(vts, "Save", "Save Source C"),
-	m_saveTargetSpectrumButton(vts, "Save", "Save Target"),
-	m_clearSourceSpectrumAButton(vts, "X", "Clear Source A"),
-	m_clearSourceSpectrumBButton(vts, "X", "Clear Source B"),
-	m_clearSourceSpectrumCButton(vts, "X", "Clear Source C"),
-	m_clearTargetSpectrumButton(vts, "X", "Clear Target"),
+	m_showSourceSpectrumAButton(vts, "A", SpectrumMatchFFTAudioProcessor::getShowParameterID(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceA, instanceIndex).toStdString()),
+	m_showSourceSpectrumBButton(vts, "B", SpectrumMatchFFTAudioProcessor::getShowParameterID(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceB, instanceIndex).toStdString()),
+	m_showSourceSpectrumCButton(vts, "C", SpectrumMatchFFTAudioProcessor::getShowParameterID(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceC, instanceIndex).toStdString()),
+	m_showTargetSpectrumButton(vts, "T", SpectrumMatchFFTAudioProcessor::getShowParameterID(SpectrumMatchFFTAudioProcessor::SpectrumSlot::Target, instanceIndex).toStdString()),
+	m_loadSourceSpectrumAButton(vts, "Load", SpectrumMatchFFTAudioProcessor::getActionParameterID("Load Source A", instanceIndex).toStdString()),
+	m_loadSourceSpectrumBButton(vts, "Load", SpectrumMatchFFTAudioProcessor::getActionParameterID("Load Source B", instanceIndex).toStdString()),
+	m_loadSourceSpectrumCButton(vts, "Load", SpectrumMatchFFTAudioProcessor::getActionParameterID("Load Source C", instanceIndex).toStdString()),
+	m_loadTargetSpectrumButton(vts, "Load", SpectrumMatchFFTAudioProcessor::getActionParameterID("Load Target", instanceIndex).toStdString()),
+	m_saveSourceSpectrumAButton(vts, "Save", SpectrumMatchFFTAudioProcessor::getActionParameterID("Save Source A", instanceIndex).toStdString()),
+	m_saveSourceSpectrumBButton(vts, "Save", SpectrumMatchFFTAudioProcessor::getActionParameterID("Save Source B", instanceIndex).toStdString()),
+	m_saveSourceSpectrumCButton(vts, "Save", SpectrumMatchFFTAudioProcessor::getActionParameterID("Save Source C", instanceIndex).toStdString()),
+	m_saveTargetSpectrumButton(vts, "Save", SpectrumMatchFFTAudioProcessor::getActionParameterID("Save Target", instanceIndex).toStdString()),
+	m_clearSourceSpectrumAButton(vts, "X", SpectrumMatchFFTAudioProcessor::getActionParameterID("Clear Source A", instanceIndex).toStdString()),
+	m_clearSourceSpectrumBButton(vts, "X", SpectrumMatchFFTAudioProcessor::getActionParameterID("Clear Source B", instanceIndex).toStdString()),
+	m_clearSourceSpectrumCButton(vts, "X", SpectrumMatchFFTAudioProcessor::getActionParameterID("Clear Source C", instanceIndex).toStdString()),
+	m_clearTargetSpectrumButton(vts, "X", SpectrumMatchFFTAudioProcessor::getActionParameterID("Clear Target", instanceIndex).toStdString()),
 	m_sourceALabel("Source A", "Source A"),
 	m_sourceBLabel("Source B", "Source B"),
 	m_sourceCLabel("Source C", "Source C"),
 	m_targetLabel("Target", "Target")
-{	
-	addAndMakeVisible(m_pluginLabel);
-	
+{
 	addAndMakeVisible(m_spectrumGroupLabel);
 	addAndMakeVisible(m_spectrumDiffGroupLabel);
 
@@ -151,7 +149,7 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (Spec
 	{
 		zazzDSP::FileIO::loadFloatArrayFromJson(m_spectrumFileChooser, [this](std::vector<float> spectrum)
 		{
-			if (!audioProcessor.loadSpectrumFromFile(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceA, spectrum))
+			if (!spectrumProcessor.loadSpectrumFromFile(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceA, spectrum))
 			{
 				juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon, "Spectrum Load", "A spectrum load is already pending. Please try again shortly.");
 			}
@@ -161,7 +159,7 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (Spec
 	{
 		zazzDSP::FileIO::loadFloatArrayFromJson(m_spectrumFileChooser, [this](std::vector<float> spectrum)
 		{
-			if (!audioProcessor.loadSpectrumFromFile(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceB, spectrum))
+			if (!spectrumProcessor.loadSpectrumFromFile(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceB, spectrum))
 			{
 				juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon, "Spectrum Load", "A spectrum load is already pending. Please try again shortly.");
 			}
@@ -171,7 +169,7 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (Spec
 	{
 		zazzDSP::FileIO::loadFloatArrayFromJson(m_spectrumFileChooser, [this](std::vector<float> spectrum)
 		{
-			if (!audioProcessor.loadSpectrumFromFile(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceC, spectrum))
+			if (!spectrumProcessor.loadSpectrumFromFile(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceC, spectrum))
 			{
 				juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon, "Spectrum Load", "A spectrum load is already pending. Please try again shortly.");
 			}
@@ -181,7 +179,7 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (Spec
 	{
 		zazzDSP::FileIO::loadFloatArrayFromJson(m_spectrumFileChooser, [this](std::vector<float> spectrum)
 		{
-			if (!audioProcessor.loadSpectrumFromFile(SpectrumMatchFFTAudioProcessor::SpectrumSlot::Target, spectrum))
+			if (!spectrumProcessor.loadSpectrumFromFile(SpectrumMatchFFTAudioProcessor::SpectrumSlot::Target, spectrum))
 			{
 				juce::AlertWindow::showMessageBoxAsync(juce::AlertWindow::WarningIcon, "Spectrum Load", "A spectrum load is already pending. Please try again shortly.");
 			}
@@ -191,25 +189,25 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (Spec
 	m_saveSourceSpectrumAButton.getTextButton().onClick = [this]
 	{
 		std::vector<float> spectrum;
-		audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::SourceA, spectrum);
+		spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::SourceA, spectrum);
 		zazzDSP::FileIO::saveFloatArrayAsJson(spectrum, "SpectrumA", m_spectrumFileChooser);
 	};
 	m_saveSourceSpectrumBButton.getTextButton().onClick = [this]
 	{
 		std::vector<float> spectrum;
-		audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::SourceB, spectrum);
+		spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::SourceB, spectrum);
 		zazzDSP::FileIO::saveFloatArrayAsJson(spectrum, "SpectrumB", m_spectrumFileChooser);
 	};
 	m_saveSourceSpectrumCButton.getTextButton().onClick = [this]
 	{
 		std::vector<float> spectrum;
-		audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::SourceC, spectrum);
+		spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::SourceC, spectrum);
 		zazzDSP::FileIO::saveFloatArrayAsJson(spectrum, "SpectrumC", m_spectrumFileChooser);
 	};
 	m_saveTargetSpectrumButton.getTextButton().onClick = [this]
 	{
 		std::vector<float> spectrum;
-		audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::Target, spectrum);
+		spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::Target, spectrum);
 		zazzDSP::FileIO::saveFloatArrayAsJson(spectrum, "TargetSpectrum", m_spectrumFileChooser);
 	};
 
@@ -225,22 +223,22 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (Spec
 
 	m_clearSourceSpectrumAButton.getTextButton().onClick = [this]
 	{
-		audioProcessor.clearSpectrum(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceA);
+		spectrumProcessor.clearSpectrum(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceA);
 		m_sourceTargetSpectrumCurveComponent.clearSpectrum(QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum1);
 	};
 	m_clearSourceSpectrumBButton.getTextButton().onClick = [this]
 	{
-		audioProcessor.clearSpectrum(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceB);
+		spectrumProcessor.clearSpectrum(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceB);
 		m_sourceTargetSpectrumCurveComponent.clearSpectrum(QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum2);
 	};
 	m_clearSourceSpectrumCButton.getTextButton().onClick = [this]
 	{
-		audioProcessor.clearSpectrum(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceC);
+		spectrumProcessor.clearSpectrum(SpectrumMatchFFTAudioProcessor::SpectrumSlot::SourceC);
 		m_sourceTargetSpectrumCurveComponent.clearSpectrum(QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum3);
 	};
 	m_clearTargetSpectrumButton.getTextButton().onClick = [this]
 	{
-		audioProcessor.clearSpectrum(SpectrumMatchFFTAudioProcessor::SpectrumSlot::Target);
+		spectrumProcessor.clearSpectrum(SpectrumMatchFFTAudioProcessor::SpectrumSlot::Target);
 		m_sourceTargetSpectrumCurveComponent.clearSpectrum(QuadSpectrumCurveComponent::SpectrumIndex::TargetSpectrum);
 	};
 
@@ -299,22 +297,6 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (Spec
 	};
 
 
-	setResizable(true, true);
-
-	const int canvasWidth = CANVAS_WIDTH * 30;
-	const int canvasHeight = CANVAS_HEIGHT * 30;
-
-	setSize(canvasWidth, canvasHeight);
-
-	if (auto* constrainer = getConstrainer())
-	{
-		constexpr int minScale = 50;		// percentage
-		constexpr int maxScale = 200;		// percentage
-
-		constrainer->setFixedAspectRatio((double)canvasWidth / (double)canvasHeight);
-		constrainer->setSizeLimits(minScale * canvasWidth / 100, minScale * canvasHeight / 100, maxScale * canvasWidth / 100, maxScale * canvasHeight / 100);
-	}
-
 	m_sourceTargetSpectrumCurveComponent.setFFTSize(audioProcessor.getFFTSize());
 	m_sourceTargetSpectrumCurveComponent.setSampleRate(audioProcessor.getSampleRate());
 	m_sourceTargetSpectrumCurveComponent.setMagnitudeRangeDb(-80.0f, -12.0f);
@@ -326,19 +308,19 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor (Spec
 	startTimerHz(15.0f);
 }
 
-SpectrumMatchFFTAudioProcessorEditor::~SpectrumMatchFFTAudioProcessorEditor()
+SpectrumMatchFFTInstanceEditor::~SpectrumMatchFFTInstanceEditor()
 {
 	stopTimer();
 }
 
 //==============================================================================
-void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
+void SpectrumMatchFFTInstanceEditor::timerCallback()
 {
-	audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::RuntimeSourceA, m_sourceSpectrumAView);
-	audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::RuntimeSourceB, m_sourceSpectrumBView);
-	audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::RuntimeSourceC, m_sourceSpectrumCView);
-	audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::RuntimeTarget, m_targetSpectrumView);
-	audioProcessor.copySpectrumSnapshot(SpectrumMatchFFTAudioProcessor::SpectrumSnapshot::RuntimeFilter, m_filterSpectrumView);
+	spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::RuntimeSourceA, m_sourceSpectrumAView);
+	spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::RuntimeSourceB, m_sourceSpectrumBView);
+	spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::RuntimeSourceC, m_sourceSpectrumCView);
+	spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::RuntimeTarget, m_targetSpectrumView);
+	spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::RuntimeFilter, m_filterSpectrumView);
 
 	const auto& sourceSpectrum1 = m_sourceSpectrumAView;
 	m_sourceALabel.setColour(juce::Label::textColourId, sourceSpectrum1.empty() ? juce::Colours::red : juce::Colours::green);
@@ -394,15 +376,14 @@ void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 	}
 }
 
-void SpectrumMatchFFTAudioProcessorEditor::paint (juce::Graphics& g)
+void SpectrumMatchFFTInstanceEditor::paint(juce::Graphics& g)
 {
 	g.fillAll(darkColor);
 }
 
-void SpectrumMatchFFTAudioProcessorEditor::resized()
+void SpectrumMatchFFTInstanceEditor::resized()
 {
 	const int width = getWidth();
-	const int height = getHeight();
 
 	const int pixelSize = width / CANVAS_WIDTH;
 	const int pixelSizeHalf = pixelSize / 2;
@@ -413,8 +394,6 @@ void SpectrumMatchFFTAudioProcessorEditor::resized()
 	const int pixelSize5 = pixelSize4 + pixelSize;
 
 	// Set size
-	m_pluginLabel.setSize(width, pixelSize2);
-	
 	m_spectrumGroupLabel.setSize(width, pixelSize);
 	m_spectrumDiffGroupLabel.setSize(width, pixelSize);
 
@@ -460,8 +439,8 @@ void SpectrumMatchFFTAudioProcessorEditor::resized()
 	m_clearTargetSpectrumButton.setSize(pixelSize, pixelSize);
 
 	//Set position
-	const int row1 = 0;
-	const int row2 = row1 + pixelSize2;
+	//const int row1 = 0;
+	const int row2 = 0;
 	const int row3 = row2 + pixelSize;
 	const int row4 = row3 + pixelSize5;
 	const int row5 = row4 + pixelSize;
@@ -483,8 +462,6 @@ void SpectrumMatchFFTAudioProcessorEditor::resized()
 	const int column11 = column10 + pixelSize3;
 	const int column12 = column11 + pixelSize3;
 	const int column13 = column12 + pixelSize3;
-
-	m_pluginLabel.setTopLeftPosition(column1, row1);
 
 	m_spectrumGroupLabel.setTopLeftPosition(column1, row2);
 	
@@ -537,4 +514,83 @@ void SpectrumMatchFFTAudioProcessorEditor::resized()
 	m_blendSlider.setTopLeftPosition			(column11, row8);
 	m_ammountSlider.setTopLeftPosition			(column12, row8);
 	m_volumeSlider.setTopLeftPosition			(column13, row8);
+}
+
+SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
+	SpectrumMatchFFTAudioProcessor& processor, juce::AudioProcessorValueTreeState& valueTreeState)
+	: juce::AudioProcessorEditor(&processor),
+	  m_audioProcessor(processor),
+	  m_pluginLabel("zazz::SpectrumMatchFFT"),
+	  m_finalSpectrumGroupLabel("Final Filter Spectrum")
+{
+	addAndMakeVisible(m_pluginLabel);
+	addAndMakeVisible(m_finalSpectrumGroupLabel);
+	addAndMakeVisible(m_finalSpectrumComponent);
+	addAndMakeVisible(m_tabs);
+	m_finalSpectrumComponent.setFFTSize(processor.getFFTSize());
+	m_finalSpectrumComponent.setSampleRate(processor.getSampleRate());
+	m_finalSpectrumComponent.setMagnitudeRangeDb(-24.0f, 24.0f);
+	m_tabs.setTabBarDepth(30);
+	m_instanceEditors.reserve(processor.getNumMatchInstances());
+	for (size_t instanceIndex = 0; instanceIndex < processor.getNumMatchInstances(); ++instanceIndex)
+	{
+		auto instanceEditor = std::make_unique<SpectrumMatchFFTInstanceEditor>(processor, valueTreeState, instanceIndex);
+		m_tabs.addTab("Spectrum Match " + juce::String(static_cast<int>(instanceIndex + 1)), darkColor,
+			instanceEditor.get(), false);
+		m_instanceEditors.push_back(std::move(instanceEditor));
+	}
+	startTimerHz(15);
+
+	setResizable(true, true);
+	const int pixelSize = 30;
+	const int canvasWidth = SpectrumMatchFFTInstanceEditor::CANVAS_WIDTH * pixelSize;
+	const int canvasHeight = (zazzGUI::PLUGIN_NAME_HEIGHT + zazzGUI::GROUP_LABEL_HEIGHT + zazzGUI::SPECTRUM_HEIGHT + zazzGUI::FOOTER_HEIGHT + zazzGUI::TAB_HEADER_HEIGHT + SpectrumMatchFFTInstanceEditor::CANVAS_HEIGHT) * pixelSize;
+	setSize(canvasWidth, canvasHeight);
+	if (auto* constrainer = getConstrainer())
+	{
+		constexpr int minScale = 50;
+		constexpr int maxScale = 200;
+		constrainer->setFixedAspectRatio(static_cast<double>(canvasWidth) / canvasHeight);
+		constrainer->setSizeLimits(minScale * canvasWidth / 100, minScale * canvasHeight / 100,
+			maxScale * canvasWidth / 100, maxScale * canvasHeight / 100);
+	}
+}
+
+SpectrumMatchFFTAudioProcessorEditor::~SpectrumMatchFFTAudioProcessorEditor()
+{
+	stopTimer();
+}
+
+void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
+{
+	if (!m_audioProcessor.copySummedFilterSpectrum(m_finalSpectrumView))
+		return;
+
+	if (m_finalSpectrumView.empty())
+		m_finalSpectrumComponent.clearSpectrum();
+	else
+		m_finalSpectrumComponent.setSpectrum(m_finalSpectrumView);
+}
+
+void SpectrumMatchFFTAudioProcessorEditor::paint(juce::Graphics& graphics)
+{
+	graphics.fillAll(darkColor);
+}
+
+void SpectrumMatchFFTAudioProcessorEditor::resized()
+{
+	const int pixelSize = getWidth() / SpectrumMatchFFTInstanceEditor::CANVAS_WIDTH;
+
+	const int headerHeight = zazzGUI::PLUGIN_NAME_HEIGHT * pixelSize;
+	m_pluginLabel.setBounds(0, 0, getWidth(), headerHeight);
+
+	const int groupLabelHeight = zazzGUI::GROUP_LABEL_HEIGHT * pixelSize;
+	m_finalSpectrumGroupLabel.setBounds(0, headerHeight, getWidth(), groupLabelHeight);
+
+	const int finalSpectrumHeight = zazzGUI::SPECTRUM_HEIGHT * pixelSize;
+	m_finalSpectrumComponent.setBounds(pixelSize, headerHeight + groupLabelHeight, getWidth() - pixelSize - pixelSize, finalSpectrumHeight);
+
+	const int footerHeight = zazzGUI::FOOTER_HEIGHT * pixelSize;
+
+	m_tabs.setBounds(0, headerHeight + groupLabelHeight + finalSpectrumHeight + footerHeight, getWidth(), getHeight() - headerHeight - groupLabelHeight - finalSpectrumHeight - footerHeight);
 }

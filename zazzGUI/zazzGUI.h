@@ -31,5 +31,10 @@ END_JUCE_MODULE_DECLARATION
 
 namespace zazzGUI
 {
-
+	static const int PLUGIN_NAME_HEIGHT = 2;
+	static const int GROUP_LABEL_HEIGHT = 1;
+	static const int ROTARY_SLIDER_HEIGHT = 4;
+	static const int SPECTRUM_HEIGHT = 5;
+	static const int FOOTER_HEIGHT = 1;
+	static const int TAB_HEADER_HEIGHT = 1;
 }

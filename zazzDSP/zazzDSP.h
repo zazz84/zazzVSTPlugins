@@ -17,6 +17,8 @@ END_JUCE_MODULE_DECLARATION
 #pragma once
 
 #include "Filters/BiquadFilter.h"
+#include "Filters/SpectrumMatchFFT.h"
+
 
 #include "Utilities/CircularBuffer.h"
 #include "Utilities/FileIO.h"

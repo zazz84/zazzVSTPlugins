@@ -25,30 +25,44 @@ const std::string SpectrumMatchFFTAudioProcessor::labelNames[] = { "LP", "HP", "
 const std::string SpectrumMatchFFTAudioProcessor::paramsUnitNames[] = { " Hz", "Hz", "", " st", "", " %", " dB" };
 
 //==============================================================================
-SpectrumMatchFFTAudioProcessor::SpectrumMatchFFTAudioProcessor()
+SpectrumMatchFFTAudioProcessor::SpectrumMatchFFTAudioProcessor(size_t matchInstanceCount)
 #ifndef JucePlugin_PreferredChannelConfigurations
-     : AudioProcessor (BusesProperties()
-                     #if ! JucePlugin_IsMidiEffect
-                      #if ! JucePlugin_IsSynth
-                       .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
-                      #endif
-                       .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
-                     #endif
-                       )
+	 : AudioProcessor (BusesProperties()
+					  #if ! JucePlugin_IsMidiEffect
+					   #if ! JucePlugin_IsSynth
+						.withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
+					   #endif
+						.withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+					  #endif
+						),
+	   m_numMatchInstances(std::max<size_t>(1, matchInstanceCount)),
+	   apvts(*this, nullptr, "Parameters", createParameterLayout(m_numMatchInstances))
+#else
+	 : m_numMatchInstances(std::max<size_t>(1, matchInstanceCount)),
+	   apvts(*this, nullptr, "Parameters", createParameterLayout(m_numMatchInstances))
 #endif
 {
-	for (int i = 0; i < Parameters::COUNT; i++)
-    {
-        m_parameters[i] = apvts.getRawParameterValue(paramsNames[i]);
-    }
+	jassert(matchInstanceCount > 0);
+	m_spectrumMatchFFT.reserve(m_numMatchInstances);
+	for (size_t instanceIndex = 0; instanceIndex < m_numMatchInstances; ++instanceIndex)
+		m_spectrumMatchFFT.push_back(std::make_unique<zazzDSP::SpectrumMatchFFT>(
+			zazzDSP::SpectrumMatchFFT::defaultFFTSize, apvts.state, instanceIndex));
+	m_learnSpectrumButtons.resize(m_numMatchInstances);
+	m_parameters.resize(m_numMatchInstances);
 
-	m_learnSpectrumButtons[static_cast<size_t>(SpectrumSlot::SourceA)] = static_cast<juce::AudioParameterBool*>(apvts.getParameter("Learn Source"));
-	m_learnSpectrumButtons[static_cast<size_t>(SpectrumSlot::SourceB)] = static_cast<juce::AudioParameterBool*>(apvts.getParameter("Learn Source B"));
-	m_learnSpectrumButtons[static_cast<size_t>(SpectrumSlot::SourceC)] = static_cast<juce::AudioParameterBool*>(apvts.getParameter("Learn Source C"));
-	m_learnSpectrumButtons[static_cast<size_t>(SpectrumSlot::Target)] = static_cast<juce::AudioParameterBool*>(apvts.getParameter("Learn Target"));
+	for (size_t instanceIndex = 0; instanceIndex < m_numMatchInstances; ++instanceIndex)
+	{
+		for (int parameter = 0; parameter < Parameters::COUNT; ++parameter)
+			m_parameters[instanceIndex][parameter] = apvts.getRawParameterValue(getParameterID(static_cast<Parameters>(parameter), instanceIndex));
 
-	for (auto& spectrum : m_spectrums)
-		spectrum.reserve(m_spectrumBinCapacity);
+		for (size_t slotIndex = 0; slotIndex < zazzDSP::SpectrumMatchFFT::slotCount; ++slotIndex)
+		{
+			const auto slot = static_cast<SpectrumSlot>(slotIndex);
+			m_learnSpectrumButtons[instanceIndex][slotIndex] = static_cast<juce::AudioParameterBool*>(
+				apvts.getParameter(getLearnParameterID(slot, instanceIndex)));
+		}
+	}
+	m_summedFilterSpectrum.resize(static_cast<size_t>(zazzDSP::SpectrumMatchFFT::defaultFFTSize / 2 + 1));
 }
 
 SpectrumMatchFFTAudioProcessor::~SpectrumMatchFFTAudioProcessor()
@@ -120,51 +134,31 @@ void SpectrumMatchFFTAudioProcessor::changeProgramName (int index, const juce::S
 //==============================================================================
 void SpectrumMatchFFTAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-	setLatencySamples(m_spectrumDetectors[static_cast<size_t>(SpectrumSlot::SourceA)][0].getLatencyInSamples());
+	setLatencySamples(m_spectrumMatchFFT.front()->getLatencyInSamples());
 
-	const int sr = (int)sampleRate;
+	const int sr = static_cast<int>(sampleRate);
+	for (auto& spectrumApply : m_spectrumApply)
+		spectrumApply.init(sr);
 
-	for (auto& detectors : m_spectrumDetectors)
+	for (size_t instanceIndex = 0; instanceIndex < m_spectrumMatchFFT.size(); ++instanceIndex)
 	{
-		for (auto& detector : detectors)
+		auto& spectrumProcessor = *m_spectrumMatchFFT[instanceIndex];
+		spectrumProcessor.prepare(sampleRate);
+		spectrumProcessor.loadSpectrumsFromState();
+		const auto value = [this, instanceIndex](Parameters parameter)
 		{
-			detector.reset();
-		}
+			return m_parameters[instanceIndex][parameter]->load();
+		};
+		spectrumProcessor.update(value(Parameters::FrequencyShift), value(Parameters::Resolution),
+			value(Parameters::Ammount), value(Parameters::HighPassFilter), value(Parameters::LowPassFilter),
+			value(Parameters::Blend), value(Parameters::Volume));
 	}
-
-	for (size_t channel = 0; channel < N_CHANNELS; channel++)
-	{
-		m_spectrumApply[channel].init(sr);
-	}
-
-	for (int i = 0; i < Parameters::COUNT; i++)
-	{
-		m_parametersValues[i] = m_parameters[i]->load();
-	}
-
-	for (size_t slotIndex = 0; slotIndex < m_spectrums.size(); ++slotIndex)
-	{
-		auto slot = static_cast<SpectrumSlot>(slotIndex);
-		
-		loadSpectrum(slot);
-
-		if (!m_spectrums[slotIndex].empty())
-		{
-			updateRuntimeSpectrum(slot, m_parametersValues[Parameters::FrequencyShift], m_parametersValues[Parameters::Resolution]);
-		}
-	}
-
-	updateFilterSpectrum(m_parametersValues[Parameters::Ammount], m_parametersValues[Parameters::HighPassFilter], m_parametersValues[Parameters::LowPassFilter], m_parametersValues[Parameters::Blend]);
-
-	publishSpectrumSnapshots();
 }
 
 void SpectrumMatchFFTAudioProcessor::releaseResources()
 {
-	for (size_t channel = 0; channel < N_CHANNELS; channel++)
-	{
-		m_spectrumApply[channel].reset();
-	}
+	for (auto& spectrumApply : m_spectrumApply)
+		spectrumApply.reset();
 }
 
 #ifndef JucePlugin_PreferredChannelConfigurations
@@ -196,144 +190,75 @@ bool SpectrumMatchFFTAudioProcessor::isBusesLayoutSupported (const BusesLayout& 
 void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages)
 {
 	juce::ScopedNoDenormals noDenormals;
-
-	auto& sourceSpectrumA = m_spectrums[static_cast<size_t>(SpectrumSlot::SourceA)];
-	auto& sourceSpectrumB = m_spectrums[static_cast<size_t>(SpectrumSlot::SourceB)];
-	auto& sourceSpectrumC = m_spectrums[static_cast<size_t>(SpectrumSlot::SourceC)];
-	auto& targetSpectrum = m_spectrums[static_cast<size_t>(SpectrumSlot::Target)];
-
-	// Get all parameters
-    std::array<float, Parameters::COUNT> parametersValues;
-    for (int i = 0; i < Parameters::COUNT; i++)
-    {
-        parametersValues[i] = m_parameters[i]->load();
-    }
-	
-	const auto gain = juce::Decibels::decibelsToGain(parametersValues[Parameters::Volume]);
-
-	// Mics constants
 	const auto channels = getTotalNumOutputChannels();
 	const auto samples = buffer.getNumSamples();
-	std::array<bool, static_cast<size_t>(SpectrumSlot::COUNT)> spectrumChanged{};
+	bool anySpectrumChanged = false;
 
-	//==============================================================================
-	// Consume clear requests posted by the editor. The atomic exchange handles each request once;
-	// clear the processor-owned input/runtime data here so it is never modified concurrently by the UI.
-	// The associated APVTS property is also removed so a cleared spectrum is not restored with the project.
-	for (size_t slotIndex = 0; slotIndex < m_clearSpectrumFlags.size(); ++slotIndex)
+	for (size_t instanceIndex = 0; instanceIndex < m_spectrumMatchFFT.size(); ++instanceIndex)
 	{
-		if (!m_clearSpectrumFlags[slotIndex].exchange(false))
+		std::array<bool, static_cast<size_t>(SpectrumSlot::COUNT)> learningStates{};
+		for (size_t slotIndex = 0; slotIndex < learningStates.size(); ++slotIndex)
+			learningStates[slotIndex] = m_learnSpectrumButtons[instanceIndex][slotIndex]->get();
+
+		auto& spectrumProcessor = *m_spectrumMatchFFT[instanceIndex];
+		const auto learned = spectrumProcessor.processLearningBlock(buffer, learningStates);
+		anySpectrumChanged = std::any_of(learned.begin(), learned.end(), [](bool changed) { return changed; }) || anySpectrumChanged;
+		const auto value = [this, instanceIndex](Parameters parameter)
+		{
+			return m_parameters[instanceIndex][parameter]->load();
+		};
+		anySpectrumChanged = spectrumProcessor.update(value(Parameters::FrequencyShift), value(Parameters::Resolution),
+			value(Parameters::Ammount), value(Parameters::HighPassFilter), value(Parameters::LowPassFilter),
+			value(Parameters::Blend), value(Parameters::Volume)) || anySpectrumChanged;
+	}
+
+	std::fill(m_summedFilterSpectrum.begin(), m_summedFilterSpectrum.end(), 0.0f);
+	bool hasFilterSpectrum = false;
+	for (const auto& spectrumProcessor : m_spectrumMatchFFT)
+	{
+		const auto& filterSpectrum = spectrumProcessor->getFilterSpectrumRuntime();
+		if (filterSpectrum.empty())
 			continue;
 
-		const auto slot = static_cast<SpectrumSlot>(slotIndex);
-		apvts.state.removeProperty(getSpectrumPropertyName(slot), nullptr);
-		m_spectrums[slotIndex].clear();
-		spectrumChanged[slotIndex] = true;
-		m_runtimeSpectrums[slotIndex].clear();
-		m_filterSpectrumRuntime.clear();
+		hasFilterSpectrum = true;
+		for (size_t bin = 0; bin < filterSpectrum.size(); ++bin)
+			m_summedFilterSpectrum[bin] += filterSpectrum[bin];
 	}
 
-	//==============================================================================
-	// JSON parsing and file selection happen on the editor thread. The editor publishes each validated
-	// array to its fixed-size mailbox and sets the matching bit; consume only signaled mailboxes here,
-	// then mark the derived runtime data dirty so it is rebuilt below. No chooser or file I/O runs here.
-	const auto pendingSpectrumLoads = m_pendingSpectrumLoadFlags.exchange(0, std::memory_order_acquire);
-	for (size_t slotIndex = 0; slotIndex < m_spectrumLoadMailboxes.size(); ++slotIndex)
+	m_summedFilterSpectrumSnapshotSequence.fetch_add(1, std::memory_order_acq_rel);
+	const size_t snapshotSize = hasFilterSpectrum ? m_summedFilterSpectrum.size() : 0;
+	for (size_t bin = 0; bin < snapshotSize; ++bin)
+		m_summedFilterSpectrumSnapshot[bin].store(m_summedFilterSpectrum[bin], std::memory_order_relaxed);
+	m_summedFilterSpectrumSnapshotSize.store(snapshotSize, std::memory_order_relaxed);
+	m_summedFilterSpectrumSnapshotSequence.fetch_add(1, std::memory_order_release);
+
+	if (hasFilterSpectrum)
 	{
-		if ((pendingSpectrumLoads & (1u << slotIndex)) != 0 && m_spectrumLoadMailboxes[slotIndex].consume(m_spectrums[slotIndex]))
+		for (int channel = 0; channel < channels; ++channel)
 		{
-			m_runtimeSpectrums[slotIndex].clear();
-			spectrumChanged[slotIndex] = true;
-			m_filterSpectrumRuntime.clear();
-		}
-	}
-
-	//==============================================================================
-	// Learn each spectrum and store it when learning transitions from enabled to disabled.
-	for (size_t slotIndex = 0; slotIndex < m_learnSpectrumButtons.size(); ++slotIndex)
-	{
-		const auto slot = static_cast<SpectrumSlot>(slotIndex);
-		const bool isLearning = m_learnSpectrumButtons[slotIndex]->get();
-
-		if (isLearning)
-		{
-			for (int channel = 0; channel < channels; ++channel)
-			{
-				auto* channelBuffer = buffer.getWritePointer(channel);
-				auto& spectrumDetect = m_spectrumDetectors[slotIndex][channel];
-
-				for (int sample = 0; sample < samples; ++sample)
-					spectrumDetect.processSample(channelBuffer[sample], false);
-			}
-		}
-
-		if (!isLearning && m_learnSpectrumLast[slotIndex])
-		{
-			storeSpectrum(slot);
-			spectrumChanged[slotIndex] = true;
-		}
-
-		m_learnSpectrumLast[slotIndex] = isLearning;
-	}
-
-	//==============================================================================
-	// Prepare runtime spectrums
-	const bool frequencyShiftChanged = parametersValues[Parameters::FrequencyShift] != m_parametersValues[Parameters::FrequencyShift];
-	const bool resolutionChanged = parametersValues[Parameters::Resolution] != m_parametersValues[Parameters::Resolution];
-	for (size_t slotIndex = 0; slotIndex < m_spectrums.size(); ++slotIndex)
-	{
-		const auto slot = static_cast<SpectrumSlot>(slotIndex);
-		const bool slotParametersChanged = resolutionChanged ||
-			(slot != SpectrumSlot::Target && frequencyShiftChanged);
-
-		if (!m_spectrums[slotIndex].empty() && (slotParametersChanged || spectrumChanged[slotIndex]))
-		{
-			updateRuntimeSpectrum(slot, parametersValues[Parameters::FrequencyShift], parametersValues[Parameters::Resolution]);
-			spectrumChanged[slotIndex] = true;
-		}
-	}
-
-	const bool anySpectrumChanged = std::any_of(spectrumChanged.begin(), spectrumChanged.end(), [](bool changed) { return changed; });
-	if (!m_runtimeSpectrums[static_cast<size_t>(SpectrumSlot::SourceA)].empty() &&
-		!m_runtimeSpectrums[static_cast<size_t>(SpectrumSlot::Target)].empty() &&
-		(parametersValues[Parameters::Ammount] != m_parametersValues[Parameters::Ammount] ||
-		parametersValues[Parameters::Blend] != m_parametersValues[Parameters::Blend] ||
-		parametersValues[Parameters::HighPassFilter] != m_parametersValues[Parameters::HighPassFilter] ||
-		parametersValues[Parameters::LowPassFilter] != m_parametersValues[Parameters::LowPassFilter] ||
-		anySpectrumChanged))
-	{
-		updateFilterSpectrum(parametersValues[Parameters::Ammount], parametersValues[Parameters::HighPassFilter], parametersValues[Parameters::LowPassFilter], parametersValues[Parameters::Blend]);
-	}
-
-	//==============================================================================
-	// Apply filter
-	if (!m_filterSpectrumRuntime.empty())
-	{
-		for (int channel = 0; channel < channels; channel++)
-		{
-			// Channel pointer
 			auto* channelBuffer = buffer.getWritePointer(channel);
-			auto& spectrumApply = m_spectrumApply[channel];
-
-			spectrumApply.set(m_filterSpectrumRuntime);
-
-			for (int sample = 0; sample < samples; sample++)
-			{
-				channelBuffer[sample] = spectrumApply.processSample(channelBuffer[sample], false);
-			}
+			auto& spectrumApply = m_spectrumApply[static_cast<size_t>(channel)];
+			spectrumApply.set(m_summedFilterSpectrum);
+			spectrumApply.processBlock(channelBuffer, samples, false);
 		}
 	}
-
-	buffer.applyGain(gain);
-
-	if (anySpectrumChanged)
-		publishSpectrumSnapshots();
-
-	// Store parameters
-	std::copy(std::begin(parametersValues), std::end(parametersValues), std::begin(m_parametersValues));
 }
 
-//==============================================================================
+bool SpectrumMatchFFTAudioProcessor::copySummedFilterSpectrum(std::vector<float>& destination) const
+{
+	const auto sequence = m_summedFilterSpectrumSnapshotSequence.load(std::memory_order_acquire);
+	if ((sequence & 1u) != 0)
+		return false;
+
+	const auto size = m_summedFilterSpectrumSnapshotSize.load(std::memory_order_relaxed);
+	destination.resize(size);
+	for (size_t bin = 0; bin < size; ++bin)
+		destination[bin] = m_summedFilterSpectrumSnapshot[bin].load(std::memory_order_relaxed);
+
+	return sequence == m_summedFilterSpectrumSnapshotSequence.load(std::memory_order_acquire);
+}
+
+	//==============================================
 bool SpectrumMatchFFTAudioProcessor::hasEditor() const
 {
     return true; // (change this to false if you choose to not supply an editor)
@@ -346,7 +271,9 @@ juce::AudioProcessorEditor* SpectrumMatchFFTAudioProcessor::createEditor()
 
 //==============================================================================
 void SpectrumMatchFFTAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
-{	
+{
+	for (auto& spectrumProcessor : m_spectrumMatchFFT)
+		spectrumProcessor->saveSpectrumsToState();
 	auto state = apvts.copyState();
 	std::unique_ptr<juce::XmlElement> xml(state.createXml());
 	copyXmlToBinary(*xml, destData);
@@ -356,34 +283,52 @@ void SpectrumMatchFFTAudioProcessor::setStateInformation (const void* data, int 
 {
 	std::unique_ptr<juce::XmlElement> xmlState(getXmlFromBinary(data, sizeInBytes));
 
-	if (xmlState.get() != nullptr)
-		if (xmlState->hasTagName(apvts.state.getType()))
-			apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
+	if (xmlState.get() != nullptr && xmlState->hasTagName(apvts.state.getType()))
+	{
+		apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
+		for (auto& spectrumProcessor : m_spectrumMatchFFT)
+		{
+			spectrumProcessor->setState(apvts.state);
+			spectrumProcessor->loadSpectrumsFromState();
+		}
+	}
 }
 
-juce::AudioProcessorValueTreeState::ParameterLayout SpectrumMatchFFTAudioProcessor::createParameterLayout()
+juce::AudioProcessorValueTreeState::ParameterLayout SpectrumMatchFFTAudioProcessor::createParameterLayout(size_t instanceCount)
 {
 	APVTS::ParameterLayout layout;
 
 	using namespace juce;
 
-	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::HighPassFilter], paramsNames[Parameters::HighPassFilter], NormalisableRange<float>( 20.0f, 660.0f, 1.0f, 0.45f), 20.0f));
-	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::LowPassFilter], paramsNames[Parameters::LowPassFilter], NormalisableRange<float>( 660.0f, 20000.0f, 1.0f, 0.45f), 20000.0f));
-	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::FrequencyShift], paramsNames[Parameters::FrequencyShift], NormalisableRange<float>( 0.25f, 4.0f,  0.01f, 0.45f), 1.0f));
-	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::Resolution], paramsNames[Parameters::Resolution], NormalisableRange<float>( 1.0f, 12.0f, 1.0f, 1.0f), 1.0f));
-	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::Blend], paramsNames[Parameters::Blend], NormalisableRange<float>( -100.0f, 200.0f, 1.0f, 1.0f), 0.0f));
-	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::Ammount], paramsNames[Parameters::Ammount], NormalisableRange<float>( -200.0f, 200.0f,  1.0f, 1.0f), 100.0f));
-	layout.add(std::make_unique<juce::AudioParameterFloat>(paramsNames[Parameters::Volume], paramsNames[Parameters::Volume], NormalisableRange<float>( -18.0f,  18.0f,  0.1f, 1.0f),  0.0f));
+	for (size_t instanceIndex = 0; instanceIndex < instanceCount; ++instanceIndex)
+	{
+		layout.add(std::make_unique<juce::AudioParameterFloat>(getParameterID(Parameters::HighPassFilter, instanceIndex), getParameterID(Parameters::HighPassFilter, instanceIndex), NormalisableRange<float>(20.0f, 660.0f, 1.0f, 0.45f), 20.0f));
+		layout.add(std::make_unique<juce::AudioParameterFloat>(getParameterID(Parameters::LowPassFilter, instanceIndex), getParameterID(Parameters::LowPassFilter, instanceIndex), NormalisableRange<float>(660.0f, 20000.0f, 1.0f, 0.45f), 20000.0f));
+		layout.add(std::make_unique<juce::AudioParameterFloat>(getParameterID(Parameters::FrequencyShift, instanceIndex), getParameterID(Parameters::FrequencyShift, instanceIndex), NormalisableRange<float>(0.25f, 4.0f, 0.01f, 0.45f), 1.0f));
+		layout.add(std::make_unique<juce::AudioParameterFloat>(getParameterID(Parameters::Resolution, instanceIndex), getParameterID(Parameters::Resolution, instanceIndex), NormalisableRange<float>(1.0f, 12.0f, 1.0f, 1.0f), 1.0f));
+		layout.add(std::make_unique<juce::AudioParameterFloat>(getParameterID(Parameters::Blend, instanceIndex), getParameterID(Parameters::Blend, instanceIndex), NormalisableRange<float>(-100.0f, 200.0f, 1.0f, 1.0f), 0.0f));
+		layout.add(std::make_unique<juce::AudioParameterFloat>(getParameterID(Parameters::Ammount, instanceIndex), getParameterID(Parameters::Ammount, instanceIndex), NormalisableRange<float>(-200.0f, 200.0f, 1.0f, 1.0f), 100.0f));
+		layout.add(std::make_unique<juce::AudioParameterFloat>(getParameterID(Parameters::Volume, instanceIndex), getParameterID(Parameters::Volume, instanceIndex), NormalisableRange<float>(-18.0f, 18.0f, 0.1f, 1.0f), 0.0f));
 
-	layout.add(std::make_unique<juce::AudioParameterBool>("Learn Source", "Learn Source", false));
-	layout.add(std::make_unique<juce::AudioParameterBool>("Learn Source B", "Learn Source B", false));
-	layout.add(std::make_unique<juce::AudioParameterBool>("Learn Source C", "Learn Source C", false));
-	layout.add(std::make_unique<juce::AudioParameterBool>("Learn Target", "Learn Target", false));
+		static constexpr const char* showNames[] = { "A", "B", "C", "T" };
+		for (size_t slotIndex = 0; slotIndex < zazzDSP::SpectrumMatchFFT::slotCount; ++slotIndex)
+		{
+			const auto slot = static_cast<SpectrumSlot>(slotIndex);
+			layout.add(std::make_unique<juce::AudioParameterBool>(getLearnParameterID(slot, instanceIndex), getLearnParameterID(slot, instanceIndex), false));
+			layout.add(std::make_unique<juce::AudioParameterBool>(getShowParameterID(slot, instanceIndex), showNames[slotIndex], true));
+		}
 
-	layout.add(std::make_unique<juce::AudioParameterBool>("A", "A", true));
-	layout.add(std::make_unique<juce::AudioParameterBool>("B", "B", true));
-	layout.add(std::make_unique<juce::AudioParameterBool>("C", "C", true));
-	layout.add(std::make_unique<juce::AudioParameterBool>("T", "T", true));
+		static constexpr const char* actionNames[] = {
+			"Load Source A", "Load Source B", "Load Source C", "Load Target",
+			"Save Source A", "Save Source B", "Save Source C", "Save Target",
+			"Clear Source A", "Clear Source B", "Clear Source C", "Clear Target"
+		};
+		for (const auto* actionName : actionNames)
+		{
+			const auto parameterID = getActionParameterID(actionName, instanceIndex);
+			layout.add(std::make_unique<juce::AudioParameterBool>(parameterID, parameterID, false));
+		}
+	}
 
 	return layout;
 }
