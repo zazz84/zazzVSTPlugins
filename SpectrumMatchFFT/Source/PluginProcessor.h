@@ -110,6 +110,12 @@ public:
 	using SpectrumSnapshot = zazzDSP::SpectrumMatchFFT::SpectrumSnapshot;
 	static constexpr size_t DEFAULT_MATCH_INSTANCES = 3;
 
+	struct ManualSpectrumPoint
+	{
+		float frequencyHz;
+		float gainDb;
+	};
+
 	static juce::String getParameterID(Parameters parameter, size_t instanceIndex)
 	{
 		const auto baseName = paramsNames[static_cast<size_t>(parameter)];
@@ -149,6 +155,9 @@ public:
 	size_t getNumMatchInstances() const { return m_spectrumMatchFFT.size(); }
 	int getNumBins() const { return m_spectrumMatchFFT.front()->getNumBins(); }
 	int getFFTSize() const { return m_spectrumMatchFFT.front()->getFFTSize(); }
+	bool setManualSpectrumPoints(const std::vector<ManualSpectrumPoint>& points, bool forceUpdate = false);
+	bool copyManualSpectrumPoints(std::vector<ManualSpectrumPoint>& points) const;
+	unsigned int getManualSpectrumRevision() const noexcept { return m_manualSpectrumRevision.load(std::memory_order_acquire); }
 	bool copySummedFilterSpectrum(std::vector<float>& destination) const;
 	zazzDSP::SpectrumMatchFFT& getSpectrumMatchFFT(size_t instanceIndex) { return *m_spectrumMatchFFT.at(instanceIndex); }
 	const zazzDSP::SpectrumMatchFFT& getSpectrumMatchFFT(size_t instanceIndex) const { return *m_spectrumMatchFFT.at(instanceIndex); }
@@ -161,10 +170,19 @@ private:
 		SpectrumMatchFFTApply(zazzDSP::SpectrumMatchFFT::defaultFFTSize)
 	};
 
+	static constexpr size_t spectrumBinCount = zazzDSP::SpectrumMatchFFT::defaultFFTSize / 2 + 1;
+	static const juce::Identifier manualSpectrumStateID;
 	std::vector<std::array<juce::AudioParameterBool*, static_cast<size_t>(SpectrumSlot::COUNT)>> m_learnSpectrumButtons;
 	std::vector<std::array<std::atomic<float>*, Parameters::COUNT>> m_parameters;
 	std::vector<float> m_summedFilterSpectrum;
-	std::array<std::atomic<float>, zazzDSP::SpectrumMatchFFT::defaultFFTSize / 2 + 1> m_summedFilterSpectrumSnapshot{};
+	std::vector<float> m_manualSpectrumRuntime;
+	std::atomic<unsigned int> m_manualSpectrumRevision{ 0 };
+	std::array<std::atomic<float>, spectrumBinCount> m_manualSpectrumSnapshot{};
+	std::atomic<size_t> m_manualSpectrumSnapshotSize{ 0 };
+	std::atomic<unsigned int> m_manualSpectrumSnapshotSequence{ 0 };
+	unsigned int m_lastManualSpectrumSnapshotSequence = 0;
+	bool m_hasManualSpectrum = false;
+	std::array<std::atomic<float>, spectrumBinCount> m_summedFilterSpectrumSnapshot{};
 	std::atomic<size_t> m_summedFilterSpectrumSnapshotSize{ 0 };
 	std::atomic<unsigned int> m_summedFilterSpectrumSnapshotSequence{ 0 };
 

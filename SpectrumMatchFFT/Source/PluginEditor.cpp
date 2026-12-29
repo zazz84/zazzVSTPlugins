@@ -530,6 +530,9 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
 	m_finalSpectrumComponent.setFFTSize(processor.getFFTSize());
 	m_finalSpectrumComponent.setSampleRate(processor.getSampleRate());
 	m_finalSpectrumComponent.setMagnitudeRangeDb(-24.0f, 24.0f);
+	m_manualSpectrumComponent.setFFTSize(processor.getFFTSize());
+	m_manualSpectrumComponent.setSampleRate(processor.getSampleRate());
+	m_manualSpectrumComponent.setMagnitudeRangeDb(-24.0f, 24.0f);
 	m_tabs.setTabBarDepth(30);
 	m_instanceEditors.reserve(processor.getNumMatchInstances());
 	for (size_t instanceIndex = 0; instanceIndex < processor.getNumMatchInstances(); ++instanceIndex)
@@ -539,6 +542,17 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
 			instanceEditor.get(), false);
 		m_instanceEditors.push_back(std::move(instanceEditor));
 	}
+	std::vector<SpectrumMatchFFTAudioProcessor::ManualSpectrumPoint> manualPoints;
+	if (processor.copyManualSpectrumPoints(manualPoints))
+	{
+		std::vector<ManualSpectrumCurveComponent::ControlPoint> controlPoints;
+		controlPoints.reserve(manualPoints.size());
+		for (const auto& point : manualPoints)
+			controlPoints.push_back({ point.frequencyHz, point.gainDb });
+		m_manualSpectrumComponent.setControlPoints(controlPoints);
+	}
+	m_manualSpectrumRevision = processor.getManualSpectrumRevision();
+	m_tabs.addTab("EQ Curve", zazzGUI::Colors::darkColor, &m_manualSpectrumComponent, false);
 	startTimerHz(15);
 
 	setResizable(true, true);
@@ -563,6 +577,35 @@ SpectrumMatchFFTAudioProcessorEditor::~SpectrumMatchFFTAudioProcessorEditor()
 
 void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 {
+	const auto manualSpectrumRevision = m_audioProcessor.getManualSpectrumRevision();
+	if (manualSpectrumRevision != m_manualSpectrumRevision)
+	{
+		std::vector<SpectrumMatchFFTAudioProcessor::ManualSpectrumPoint> manualPoints;
+		if (m_audioProcessor.copyManualSpectrumPoints(manualPoints))
+		{
+			std::vector<ManualSpectrumCurveComponent::ControlPoint> controlPoints;
+			controlPoints.reserve(manualPoints.size());
+			for (const auto& point : manualPoints)
+				controlPoints.push_back({ point.frequencyHz, point.gainDb });
+			m_manualSpectrumComponent.setControlPoints(controlPoints);
+			m_manualSpectrumRevision = manualSpectrumRevision;
+		}
+	}
+	else
+	{
+		std::vector<SpectrumMatchFFTAudioProcessor::ManualSpectrumPoint> manualPoints;
+		const auto& controlPoints = m_manualSpectrumComponent.getControlPoints();
+		manualPoints.reserve(controlPoints.size());
+		for (const auto& point : controlPoints)
+			manualPoints.push_back({ point.frequencyHz, point.gainDb });
+		if (!m_audioProcessor.setManualSpectrumPoints(manualPoints))
+		{
+			jassertfalse;
+			return;
+		}
+		m_manualSpectrumRevision = m_audioProcessor.getManualSpectrumRevision();
+	}
+
 	if (!m_audioProcessor.copySummedFilterSpectrum(m_finalSpectrumView))
 		return;
 

@@ -18,7 +18,11 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <cmath>
+
 //==============================================================================
+
+const juce::Identifier SpectrumMatchFFTAudioProcessor::manualSpectrumStateID("ManualSpectrum");
 
 const std::string SpectrumMatchFFTAudioProcessor::paramsNames[] = { "LP", "HP", "Shift", "Resolution", "Blend", "Ammount", "Volume" };
 const std::string SpectrumMatchFFTAudioProcessor::labelNames[] = { "LP", "HP", "Shift", "Resolution", "Blend", "Ammount", "Volume" };
@@ -62,7 +66,8 @@ SpectrumMatchFFTAudioProcessor::SpectrumMatchFFTAudioProcessor(size_t matchInsta
 				apvts.getParameter(getLearnParameterID(slot, instanceIndex)));
 		}
 	}
-	m_summedFilterSpectrum.resize(static_cast<size_t>(zazzDSP::SpectrumMatchFFT::defaultFFTSize / 2 + 1));
+	m_summedFilterSpectrum.resize(spectrumBinCount);
+	m_manualSpectrumRuntime.resize(spectrumBinCount, 1.0f);
 }
 
 SpectrumMatchFFTAudioProcessor::~SpectrumMatchFFTAudioProcessor()
@@ -140,6 +145,10 @@ void SpectrumMatchFFTAudioProcessor::prepareToPlay (double sampleRate, int sampl
 	for (auto& spectrumApply : m_spectrumApply)
 		spectrumApply.init(sr);
 
+	std::vector<ManualSpectrumPoint> manualPoints;
+	if (copyManualSpectrumPoints(manualPoints))
+		setManualSpectrumPoints(manualPoints, true);
+
 	for (size_t instanceIndex = 0; instanceIndex < m_spectrumMatchFFT.size(); ++instanceIndex)
 	{
 		auto& spectrumProcessor = *m_spectrumMatchFFT[instanceIndex];
@@ -212,7 +221,24 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 			value(Parameters::Blend), value(Parameters::Volume)) || anySpectrumChanged;
 	}
 
-	std::fill(m_summedFilterSpectrum.begin(), m_summedFilterSpectrum.end(), 0.0f);
+	const auto manualSpectrumSequence = m_manualSpectrumSnapshotSequence.load(std::memory_order_acquire);
+	if ((manualSpectrumSequence & 1u) == 0 && manualSpectrumSequence != m_lastManualSpectrumSnapshotSequence)
+	{
+		std::array<float, spectrumBinCount> manualSpectrumSnapshot{};
+		const auto manualSpectrumSize = m_manualSpectrumSnapshotSize.load(std::memory_order_relaxed);
+		for (size_t bin = 0; bin < manualSpectrumSize; ++bin)
+			manualSpectrumSnapshot[bin] = m_manualSpectrumSnapshot[bin].load(std::memory_order_relaxed);
+
+		if (manualSpectrumSequence == m_manualSpectrumSnapshotSequence.load(std::memory_order_acquire))
+		{
+			if (manualSpectrumSize != 0)
+				std::copy(manualSpectrumSnapshot.begin(), manualSpectrumSnapshot.end(), m_manualSpectrumRuntime.begin());
+			m_hasManualSpectrum = manualSpectrumSize != 0;
+			m_lastManualSpectrumSnapshotSequence = manualSpectrumSequence;
+		}
+	}
+
+	std::fill(m_summedFilterSpectrum.begin(), m_summedFilterSpectrum.end(), 1.0f);
 	bool hasFilterSpectrum = false;
 	for (const auto& spectrumProcessor : m_spectrumMatchFFT)
 	{
@@ -221,8 +247,16 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 			continue;
 
 		hasFilterSpectrum = true;
-		for (size_t bin = 0; bin < filterSpectrum.size(); ++bin)
-			m_summedFilterSpectrum[bin] += filterSpectrum[bin];
+		const auto binCount = std::min(filterSpectrum.size(), m_summedFilterSpectrum.size());
+		for (size_t bin = 0; bin < binCount; ++bin)
+			m_summedFilterSpectrum[bin] *= filterSpectrum[bin];
+	}
+
+	if (m_hasManualSpectrum)
+	{
+		hasFilterSpectrum = true;
+		for (size_t bin = 0; bin < m_manualSpectrumRuntime.size(); ++bin)
+			m_summedFilterSpectrum[bin] *= m_manualSpectrumRuntime[bin];
 	}
 
 	m_summedFilterSpectrumSnapshotSequence.fetch_add(1, std::memory_order_acq_rel);
@@ -242,6 +276,122 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 			spectrumApply.processBlock(channelBuffer, samples, false);
 		}
 	}
+}
+
+bool SpectrumMatchFFTAudioProcessor::setManualSpectrumPoints(const std::vector<ManualSpectrumPoint>& points, bool forceUpdate)
+{
+	constexpr float minimumFrequency = 20.0f;
+	constexpr float maximumFrequency = 20000.0f;
+	constexpr float minimumGainDb = -24.0f;
+	constexpr float maximumGainDb = 24.0f;
+
+	float previousFrequency = 0.0f;
+	for (const auto& point : points)
+	{
+		if (!std::isfinite(point.frequencyHz) || !std::isfinite(point.gainDb)
+			|| point.frequencyHz < minimumFrequency || point.frequencyHz > maximumFrequency
+			|| point.gainDb < minimumGainDb || point.gainDb > maximumGainDb
+			|| point.frequencyHz <= previousFrequency)
+			return false;
+		previousFrequency = point.frequencyHz;
+	}
+
+	auto stateNode = apvts.state.getChildWithName(manualSpectrumStateID);
+	bool unchanged = stateNode.isValid() && stateNode.getNumChildren() == static_cast<int>(points.size());
+	if (unchanged)
+	{
+		for (int index = 0; index < stateNode.getNumChildren(); ++index)
+		{
+			const auto pointIndex = static_cast<size_t>(index);
+			const auto pointNode = stateNode.getChild(index);
+			if (static_cast<float>(pointNode.getProperty("frequencyHz")) != points[pointIndex].frequencyHz
+				|| static_cast<float>(pointNode.getProperty("gainDb")) != points[pointIndex].gainDb)
+			{
+				unchanged = false;
+				break;
+			}
+		}
+	}
+	if (!unchanged)
+	{
+		juce::ValueTree newStateNode(manualSpectrumStateID);
+		for (const auto& point : points)
+		{
+			juce::ValueTree pointNode("Point");
+			pointNode.setProperty("frequencyHz", point.frequencyHz, nullptr);
+			pointNode.setProperty("gainDb", point.gainDb, nullptr);
+			newStateNode.addChild(pointNode, -1, nullptr);
+		}
+
+		const int existingIndex = apvts.state.indexOf(stateNode);
+		if (stateNode.isValid())
+			apvts.state.removeChild(stateNode, nullptr);
+		apvts.state.addChild(newStateNode, existingIndex, nullptr);
+	}
+	else if (!forceUpdate)
+	{
+		return true;
+	}
+
+	const double sampleRate = getSampleRate() > 0.0 ? getSampleRate() : 48000.0;
+	const float binFrequency = static_cast<float>(sampleRate / zazzDSP::SpectrumMatchFFT::defaultFFTSize);
+	std::vector<float> spectrum(spectrumBinCount, 1.0f);
+	for (size_t bin = 1; bin < spectrum.size(); ++bin)
+	{
+		const float frequency = static_cast<float>(bin) * binFrequency;
+		if (frequency <= minimumFrequency || frequency >= maximumFrequency)
+			continue;
+
+		const auto upper = std::lower_bound(points.begin(), points.end(), frequency,
+			[](const ManualSpectrumPoint& point, float value) { return point.frequencyHz < value; });
+		const float lowerFrequency = upper == points.begin() ? minimumFrequency : std::prev(upper)->frequencyHz;
+		const float lowerGainDb = upper == points.begin() ? 0.0f : std::prev(upper)->gainDb;
+		const float upperFrequency = upper == points.end() ? maximumFrequency : upper->frequencyHz;
+		const float upperGainDb = upper == points.end() ? 0.0f : upper->gainDb;
+		const float fraction = (std::log(frequency) - std::log(lowerFrequency))
+			/ (std::log(upperFrequency) - std::log(lowerFrequency));
+		spectrum[bin] = juce::Decibels::decibelsToGain(juce::jmap(fraction, lowerGainDb, upperGainDb));
+	}
+
+	m_manualSpectrumSnapshotSequence.fetch_add(1, std::memory_order_acq_rel);
+	for (size_t bin = 0; bin < spectrum.size(); ++bin)
+		m_manualSpectrumSnapshot[bin].store(spectrum[bin], std::memory_order_relaxed);
+	m_manualSpectrumSnapshotSize.store(points.empty() ? 0 : spectrum.size(), std::memory_order_relaxed);
+	m_manualSpectrumSnapshotSequence.fetch_add(1, std::memory_order_release);
+	m_manualSpectrumRevision.fetch_add(1, std::memory_order_release);
+	return true;
+}
+
+bool SpectrumMatchFFTAudioProcessor::copyManualSpectrumPoints(std::vector<ManualSpectrumPoint>& points) const
+{
+	points.clear();
+	const auto stateNode = apvts.state.getChildWithName(manualSpectrumStateID);
+	if (!stateNode.isValid())
+		return true;
+
+	constexpr float minimumFrequency = 20.0f;
+	constexpr float maximumFrequency = 20000.0f;
+	constexpr float minimumGainDb = -24.0f;
+	constexpr float maximumGainDb = 24.0f;
+	points.reserve(static_cast<size_t>(stateNode.getNumChildren()));
+	for (int index = 0; index < stateNode.getNumChildren(); ++index)
+	{
+		const auto pointNode = stateNode.getChild(index);
+		ManualSpectrumPoint point{
+			static_cast<float>(pointNode.getProperty("frequencyHz")),
+			static_cast<float>(pointNode.getProperty("gainDb"))
+		};
+		if (!std::isfinite(point.frequencyHz) || !std::isfinite(point.gainDb)
+			|| point.frequencyHz < minimumFrequency || point.frequencyHz > maximumFrequency
+			|| point.gainDb < minimumGainDb || point.gainDb > maximumGainDb)
+			continue;
+		points.push_back(point);
+	}
+	std::stable_sort(points.begin(), points.end(), [](const ManualSpectrumPoint& first, const ManualSpectrumPoint& second)
+		{ return first.frequencyHz < second.frequencyHz; });
+	points.erase(std::unique(points.begin(), points.end(), [](const ManualSpectrumPoint& first, const ManualSpectrumPoint& second)
+		{ return first.frequencyHz == second.frequencyHz; }), points.end());
+	return true;
 }
 
 bool SpectrumMatchFFTAudioProcessor::copySummedFilterSpectrum(std::vector<float>& destination) const
@@ -291,6 +441,10 @@ void SpectrumMatchFFTAudioProcessor::setStateInformation (const void* data, int 
 			spectrumProcessor->setState(apvts.state);
 			spectrumProcessor->loadSpectrumsFromState();
 		}
+
+		std::vector<ManualSpectrumPoint> manualPoints;
+		if (copyManualSpectrumPoints(manualPoints))
+			setManualSpectrumPoints(manualPoints, true);
 	}
 }
 

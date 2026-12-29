@@ -14,6 +14,8 @@
             resource="0" file="../Shared/GUI/SingleSpectrumCurveComponent.h"/>
       <FILE id="enuxXC" name="DualSpectrumCurveComponent.h" compile="0" resource="0"
             file="../Shared/GUI/DualSpectrumCurveComponent.h"/>
+      <FILE id="mSpC01" name="ManualSpectrumCurveComponent.h" compile="0" resource="0"
+            file="../Shared/GUI/ManualSpectrumCurveComponent.h"/>
       <FILE id="XEt9uc" name="ModernRotarySlider.h" compile="0" resource="0"
             file="../Shared/GUI/ModernRotarySlider.h"/>
       <FILE id="YDDOAf" name="PluginNameComponent.h" compile="0" resource="0"

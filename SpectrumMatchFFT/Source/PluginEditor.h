@@ -21,6 +21,7 @@
 #include "PluginProcessor.h"
 #include "../../../zazzVSTPlugins/Shared/GUI/SingleSpectrumCurveComponent.h"
 #include "../../../zazzVSTPlugins/Shared/GUI/QuadSpectrumCurveComponent.h"
+#include "../../../zazzVSTPlugins/Shared/GUI/ManualSpectrumCurveComponent.h"
 
 //==============================================================================
 class SpectrumMatchFFTInstanceEditor : public juce::Component, private juce::Timer
@@ -109,9 +110,11 @@ private:
 	SpectrumMatchFFTAudioProcessor& m_audioProcessor;
 	std::vector<std::unique_ptr<SpectrumMatchFFTInstanceEditor>> m_instanceEditors;
 	std::vector<float> m_finalSpectrumView;
+	unsigned int m_manualSpectrumRevision = 0;
 	zazzGUI::PluginName m_pluginLabel;
 	zazzGUI::GroupLabel m_finalSpectrumGroupLabel;
 	SingleSpectrumCurveComponent m_finalSpectrumComponent;
+	ManualSpectrumCurveComponent m_manualSpectrumComponent;
 	juce::TabbedComponent m_tabs{ juce::TabbedButtonBar::TabsAtTop };
 
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SpectrumMatchFFTAudioProcessorEditor)
