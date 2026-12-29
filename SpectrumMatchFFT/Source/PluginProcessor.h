@@ -28,8 +28,30 @@
 #include "../../zazzDSP/Filters/SpectrumMatchFFT.h"
 #include "SpectrumMatchFFTApply.h"
 
-//==============================================================================
+struct SharedEQCurvePoint
+{
+	float frequencyHz;
+	float gainDb;
+};
 
+class SharedEQCurveResource
+{
+public:
+	static constexpr size_t curveSampleCount = 2049;
+
+	bool setPoints(const std::vector<SharedEQCurvePoint>& points);
+	bool copyPoints(std::vector<SharedEQCurvePoint>& points) const;
+	bool copyCurve(std::array<float, curveSampleCount>& curveDb, bool& active) const;
+	unsigned int getRevision() const noexcept { return m_revision.load(std::memory_order_acquire); }
+
+private:
+	mutable juce::CriticalSection m_pointsLock;
+	std::vector<SharedEQCurvePoint> m_points;
+	std::array<std::atomic<float>, curveSampleCount> m_curveDb{};
+	std::atomic<bool> m_active{ false };
+	std::atomic<unsigned int> m_sequence{ 0 };
+	std::atomic<unsigned int> m_revision{ 0 };
+};
 
 //==============================================================================
 class SpectrumMatchFFTAudioProcessor  : public juce::AudioProcessor
@@ -110,11 +132,7 @@ public:
 	using SpectrumSnapshot = zazzDSP::SpectrumMatchFFT::SpectrumSnapshot;
 	static constexpr size_t DEFAULT_MATCH_INSTANCES = 3;
 
-	struct ManualSpectrumPoint
-	{
-		float frequencyHz;
-		float gainDb;
-	};
+	using ManualSpectrumPoint = SharedEQCurvePoint;
 
 	static juce::String getParameterID(Parameters parameter, size_t instanceIndex)
 	{
@@ -158,12 +176,23 @@ public:
 	bool setManualSpectrumPoints(const std::vector<ManualSpectrumPoint>& points, bool forceUpdate = false);
 	bool copyManualSpectrumPoints(std::vector<ManualSpectrumPoint>& points) const;
 	unsigned int getManualSpectrumRevision() const noexcept { return m_manualSpectrumRevision.load(std::memory_order_acquire); }
+	bool setSharedEQCurvePoints(const std::vector<SharedEQCurvePoint>& points);
+	bool copySharedEQCurvePoints(std::vector<SharedEQCurvePoint>& points) const;
+	unsigned int getSharedEQCurveRevision() const noexcept;
 	bool copySummedFilterSpectrum(std::vector<float>& destination) const;
 	zazzDSP::SpectrumMatchFFT& getSpectrumMatchFFT(size_t instanceIndex) { return *m_spectrumMatchFFT.at(instanceIndex); }
 	const zazzDSP::SpectrumMatchFFT& getSpectrumMatchFFT(size_t instanceIndex) const { return *m_spectrumMatchFFT.at(instanceIndex); }
 
 private:
+	bool copySharedEQCurvePointsFromState(std::vector<SharedEQCurvePoint>& points) const;
+	void storeSharedEQCurvePointsInState(const std::vector<SharedEQCurvePoint>& points);
+
 	std::vector<std::unique_ptr<zazzDSP::SpectrumMatchFFT>> m_spectrumMatchFFT;
+	juce::SharedResourcePointer<SharedEQCurveResource> m_sharedEQCurve;
+	std::vector<float> m_sharedEQRuntime;
+	bool m_hasSharedEQ = false;
+	bool m_sharedEQRuntimeNeedsUpdate = true;
+	unsigned int m_lastSharedEQCurveRevision = 0;
 
 	std::array<SpectrumMatchFFTApply, N_CHANNELS> m_spectrumApply{
 		SpectrumMatchFFTApply(zazzDSP::SpectrumMatchFFT::defaultFFTSize),
@@ -172,6 +201,7 @@ private:
 
 	static constexpr size_t spectrumBinCount = zazzDSP::SpectrumMatchFFT::defaultFFTSize / 2 + 1;
 	static const juce::Identifier manualSpectrumStateID;
+	static const juce::Identifier sharedEQCurveStateID;
 	std::vector<std::array<juce::AudioParameterBool*, static_cast<size_t>(SpectrumSlot::COUNT)>> m_learnSpectrumButtons;
 	std::vector<std::array<std::atomic<float>*, Parameters::COUNT>> m_parameters;
 	std::vector<float> m_summedFilterSpectrum;

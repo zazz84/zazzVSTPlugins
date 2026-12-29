@@ -533,6 +533,9 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
 	m_manualSpectrumComponent.setFFTSize(processor.getFFTSize());
 	m_manualSpectrumComponent.setSampleRate(processor.getSampleRate());
 	m_manualSpectrumComponent.setMagnitudeRangeDb(-24.0f, 24.0f);
+	m_sharedEQCurveComponent.setFFTSize(processor.getFFTSize());
+	m_sharedEQCurveComponent.setSampleRate(processor.getSampleRate());
+	m_sharedEQCurveComponent.setMagnitudeRangeDb(-24.0f, 24.0f);
 	m_tabs.setTabBarDepth(30);
 	m_instanceEditors.reserve(processor.getNumMatchInstances());
 	for (size_t instanceIndex = 0; instanceIndex < processor.getNumMatchInstances(); ++instanceIndex)
@@ -551,8 +554,20 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
 			controlPoints.push_back({ point.frequencyHz, point.gainDb });
 		m_manualSpectrumComponent.setControlPoints(controlPoints);
 	}
+	std::vector<SharedEQCurvePoint> sharedEQPoints;
+	processor.copySharedEQCurvePoints(sharedEQPoints);
+	if (!sharedEQPoints.empty())
+	{
+		std::vector<ManualSpectrumCurveComponent::ControlPoint> controlPoints;
+		controlPoints.reserve(sharedEQPoints.size());
+		for (const auto& point : sharedEQPoints)
+			controlPoints.push_back({ point.frequencyHz, point.gainDb });
+		m_sharedEQCurveComponent.setControlPoints(controlPoints);
+	}
 	m_manualSpectrumRevision = processor.getManualSpectrumRevision();
-	m_tabs.addTab("EQ Curve", zazzGUI::Colors::darkColor, &m_manualSpectrumComponent, false);
+	m_sharedEQCurveRevision = processor.getSharedEQCurveRevision();
+	m_tabs.addTab("Custom EQ Curve", zazzGUI::Colors::darkColor, &m_manualSpectrumComponent, false);
+	m_tabs.addTab("Shared EQ Curve", zazzGUI::Colors::darkColor, &m_sharedEQCurveComponent, false);
 	startTimerHz(15);
 
 	setResizable(true, true);
@@ -604,6 +619,36 @@ void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 			return;
 		}
 		m_manualSpectrumRevision = m_audioProcessor.getManualSpectrumRevision();
+	}
+
+	const auto sharedEQCurveRevision = m_audioProcessor.getSharedEQCurveRevision();
+	if (sharedEQCurveRevision != m_sharedEQCurveRevision)
+	{
+		std::vector<SharedEQCurvePoint> sharedEQPoints;
+		if (m_audioProcessor.copySharedEQCurvePoints(sharedEQPoints))
+		{
+			std::vector<ManualSpectrumCurveComponent::ControlPoint> controlPoints;
+			controlPoints.reserve(sharedEQPoints.size());
+			for (const auto& point : sharedEQPoints)
+				controlPoints.push_back({ point.frequencyHz, point.gainDb });
+			m_sharedEQCurveComponent.setControlPoints(controlPoints);
+			m_audioProcessor.setSharedEQCurvePoints(sharedEQPoints);
+			m_sharedEQCurveRevision = sharedEQCurveRevision;
+		}
+	}
+	else
+	{
+		std::vector<SharedEQCurvePoint> sharedEQPoints;
+		const auto& controlPoints = m_sharedEQCurveComponent.getControlPoints();
+		sharedEQPoints.reserve(controlPoints.size());
+		for (const auto& point : controlPoints)
+			sharedEQPoints.push_back({ point.frequencyHz, point.gainDb });
+		if (!m_audioProcessor.setSharedEQCurvePoints(sharedEQPoints))
+		{
+			jassertfalse;
+			return;
+		}
+		m_sharedEQCurveRevision = m_audioProcessor.getSharedEQCurveRevision();
 	}
 
 	if (!m_audioProcessor.copySummedFilterSpectrum(m_finalSpectrumView))
