@@ -32,6 +32,8 @@ struct SharedEQCurvePoint
 {
 	float frequencyHz;
 	float gainDb;
+	bool controlsFftBins = false;
+	int widthBins = 1;
 };
 
 struct ManualSpectrumFilterSettings
@@ -46,10 +48,13 @@ class SharedEQCurveResource
 {
 public:
 	static constexpr size_t curveSampleCount = 2049;
+	static constexpr size_t fftBinCount = zazzDSP::SpectrumMatchFFT::defaultFFTSize / 2 + 1;
 
-	bool setPoints(const std::vector<SharedEQCurvePoint>& points, const ManualSpectrumFilterSettings& filterSettings);
+	bool setPoints(const std::vector<SharedEQCurvePoint>& points, const ManualSpectrumFilterSettings& filterSettings,
+		double sampleRate);
 	bool copyPoints(std::vector<SharedEQCurvePoint>& points, ManualSpectrumFilterSettings& filterSettings) const;
-	bool copyCurve(std::array<float, curveSampleCount>& curveDb, bool& active,
+	bool copyCurve(std::array<float, curveSampleCount>& curveDb,
+		std::array<float, fftBinCount>& binSpecificGainDb, bool& active,
 		ManualSpectrumFilterSettings& filterSettings) const;
 	unsigned int getRevision() const noexcept { return m_revision.load(std::memory_order_acquire); }
 
@@ -58,6 +63,8 @@ private:
 	std::vector<SharedEQCurvePoint> m_points;
 	ManualSpectrumFilterSettings m_filterSettings;
 	std::array<std::atomic<float>, curveSampleCount> m_curveDb{};
+	std::array<std::atomic<float>, fftBinCount> m_binSpecificGainDb{};
+	double m_sampleRate = 0.0;
 	std::atomic<bool> m_active{ false };
 	std::atomic<unsigned int> m_sequence{ 0 };
 	std::atomic<unsigned int> m_revision{ 0 };
@@ -142,7 +149,13 @@ public:
 	using SpectrumSnapshot = zazzDSP::SpectrumMatchFFT::SpectrumSnapshot;
 	static constexpr size_t DEFAULT_MATCH_INSTANCES = 3;
 
-	using ManualSpectrumPoint = SharedEQCurvePoint;
+	struct ManualSpectrumPoint
+	{
+		float frequencyHz;
+		float gainDb;
+		bool controlsFftBins = false;
+		int widthBins = 1;
+	};
 
 	static juce::String getParameterID(Parameters parameter, size_t instanceIndex)
 	{

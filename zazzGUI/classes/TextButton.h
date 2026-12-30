@@ -19,26 +19,21 @@ namespace zazzGUI
 	{
 	public:
 
-		TextButton(juce::AudioProcessorValueTreeState& vts, const std::string name) : valueTreeState(vts), m_textButton(name)
+		TextButton(juce::AudioProcessorValueTreeState& vts, const std::string name) : valueTreeState(&vts), m_textButton(name)
 		{
-			m_textButton.setLookAndFeel(&m_textButtonLookAndFeel);
-			addAndMakeVisible(m_textButton);
-			m_textButton.setColour(juce::TextButton::buttonColourId, zazzGUI::Colors::darkColor);
-			m_textButton.setColour(juce::TextButton::buttonOnColourId, zazzGUI::Colors::lightColor);
-			m_textButton.setClickingTogglesState(true);
-
-			m_textButtonAttachment.reset(new juce::AudioProcessorValueTreeState::ButtonAttachment(valueTreeState, name, m_textButton));
+			initializeButton(true);
+			m_textButtonAttachment.reset(new juce::AudioProcessorValueTreeState::ButtonAttachment(*valueTreeState, name, m_textButton));
 		}
 
-		TextButton(juce::AudioProcessorValueTreeState& vts, const std::string label, std::string name) : valueTreeState(vts), m_textButton(label)
+		TextButton(juce::AudioProcessorValueTreeState& vts, const std::string label, std::string name) : valueTreeState(&vts), m_textButton(label)
 		{
-			m_textButton.setLookAndFeel(&m_textButtonLookAndFeel);
-			addAndMakeVisible(m_textButton);
-			m_textButton.setColour(juce::TextButton::buttonColourId, zazzGUI::Colors::darkColor);
-			m_textButton.setColour(juce::TextButton::buttonOnColourId, zazzGUI::Colors::lightColor);
-			m_textButton.setClickingTogglesState(true);
+			initializeButton(true);
+			m_textButtonAttachment.reset(new juce::AudioProcessorValueTreeState::ButtonAttachment(*valueTreeState, name, m_textButton));
+		}
 
-			m_textButtonAttachment.reset(new juce::AudioProcessorValueTreeState::ButtonAttachment(valueTreeState, name, m_textButton));
+		explicit TextButton(const std::string label) : valueTreeState(nullptr), m_textButton(label)
+		{
+			initializeButton(false);
 		}
 
 		inline void paint(juce::Graphics& g) override
@@ -84,7 +79,16 @@ namespace zazzGUI
 		}
 
 	private:
-		juce::AudioProcessorValueTreeState& valueTreeState;
+		void initializeButton(bool togglesState)
+		{
+			m_textButton.setLookAndFeel(&m_textButtonLookAndFeel);
+			addAndMakeVisible(m_textButton);
+			m_textButton.setColour(juce::TextButton::buttonColourId, zazzGUI::Colors::darkColor);
+			m_textButton.setColour(juce::TextButton::buttonOnColourId, zazzGUI::Colors::lightColor);
+			m_textButton.setClickingTogglesState(togglesState);
+		}
+
+		juce::AudioProcessorValueTreeState* valueTreeState;
 		TextButtonLookAndFeel m_textButtonLookAndFeel;
 
 		juce::TextButton m_textButton;

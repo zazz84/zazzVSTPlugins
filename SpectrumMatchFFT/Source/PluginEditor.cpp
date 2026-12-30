@@ -19,6 +19,9 @@
 #include "PluginEditor.h"
 #include "../../zazzDSP/Utilities/FileIO.h"
 
+const juce::Colour SpectrumMatchFFTInstanceEditor::INACTIVE_COLOUR = juce::Colours::grey;
+const juce::Colour SpectrumMatchFFTInstanceEditor::ACTIVE_COLOUR = zazzGUI::Colors::highlightColor;
+
 //==============================================
 SpectrumMatchFFTInstanceEditor::SpectrumMatchFFTInstanceEditor(SpectrumMatchFFTAudioProcessor& p, juce::AudioProcessorValueTreeState& vts, size_t instanceIndex)
 	: audioProcessor(p),
@@ -85,10 +88,10 @@ SpectrumMatchFFTInstanceEditor::SpectrumMatchFFTInstanceEditor(SpectrumMatchFFTA
 	m_sourceCLabel.setFont(juce::Font(fontSize));
 	m_targetLabel.setFont(juce::Font(fontSize));
 
-	m_sourceALabel.setColour(juce::Label::textColourId, juce::Colours::red);
-	m_sourceBLabel.setColour(juce::Label::textColourId, juce::Colours::red);
-	m_sourceCLabel.setColour(juce::Label::textColourId, juce::Colours::red);
-	m_targetLabel.setColour(juce::Label::textColourId, juce::Colours::red);
+	m_sourceALabel.setColour(juce::Label::textColourId, INACTIVE_COLOUR);
+	m_sourceBLabel.setColour(juce::Label::textColourId, INACTIVE_COLOUR);
+	m_sourceCLabel.setColour(juce::Label::textColourId, INACTIVE_COLOUR);
+	m_targetLabel.setColour(juce::Label::textColourId, INACTIVE_COLOUR);
 
 	addAndMakeVisible(m_learnSourceSpectrumAButton);
 	addAndMakeVisible(m_learnSourceSpectrumBButton);
@@ -323,7 +326,7 @@ void SpectrumMatchFFTInstanceEditor::timerCallback()
 	spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::RuntimeFilter, m_filterSpectrumView);
 
 	const auto& sourceSpectrum1 = m_sourceSpectrumAView;
-	m_sourceALabel.setColour(juce::Label::textColourId, sourceSpectrum1.empty() ? juce::Colours::red : juce::Colours::green);
+	m_sourceALabel.setColour(juce::Label::textColourId, sourceSpectrum1.empty() ? INACTIVE_COLOUR : ACTIVE_COLOUR);
 	if (!sourceSpectrum1.empty())
 	{
 		m_sourceTargetSpectrumCurveComponent.setSpectrum(sourceSpectrum1, QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum1);
@@ -334,7 +337,7 @@ void SpectrumMatchFFTInstanceEditor::timerCallback()
 	}
 
 	const auto& sourceSpectrum2 = m_sourceSpectrumBView;
-	m_sourceBLabel.setColour(juce::Label::textColourId, sourceSpectrum2.empty() ? juce::Colours::red : juce::Colours::green);
+	m_sourceBLabel.setColour(juce::Label::textColourId, sourceSpectrum2.empty() ? INACTIVE_COLOUR : ACTIVE_COLOUR);
 	if (!sourceSpectrum2.empty())
 	{
 		m_sourceTargetSpectrumCurveComponent.setSpectrum(sourceSpectrum2, QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum2);
@@ -345,7 +348,7 @@ void SpectrumMatchFFTInstanceEditor::timerCallback()
 	}
 
 	const auto& sourceSpectrum3 = m_sourceSpectrumCView;
-	m_sourceCLabel.setColour(juce::Label::textColourId, sourceSpectrum3.empty() ? juce::Colours::red : juce::Colours::green);
+	m_sourceCLabel.setColour(juce::Label::textColourId, sourceSpectrum3.empty() ? INACTIVE_COLOUR : ACTIVE_COLOUR);
 	if (!sourceSpectrum3.empty())
 	{
 		m_sourceTargetSpectrumCurveComponent.setSpectrum(sourceSpectrum3, QuadSpectrumCurveComponent::SpectrumIndex::SourceSpectrum3);
@@ -356,7 +359,7 @@ void SpectrumMatchFFTInstanceEditor::timerCallback()
 	}
 
 	const auto& targetSpectrum = m_targetSpectrumView;
-	m_targetLabel.setColour(juce::Label::textColourId, targetSpectrum.empty() ? juce::Colours::red : juce::Colours::green);
+	m_targetLabel.setColour(juce::Label::textColourId, targetSpectrum.empty() ? INACTIVE_COLOUR : ACTIVE_COLOUR);
 	if (!targetSpectrum.empty())
 	{
 		m_sourceTargetSpectrumCurveComponent.setSpectrum(targetSpectrum, QuadSpectrumCurveComponent::SpectrumIndex::TargetSpectrum);
@@ -555,7 +558,7 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
 		std::vector<ManualSpectrumCurveComponent::ControlPoint> controlPoints;
 		controlPoints.reserve(manualPoints.size());
 		for (const auto& point : manualPoints)
-			controlPoints.push_back({ point.frequencyHz, point.gainDb });
+			controlPoints.push_back({ point.frequencyHz, point.gainDb, point.controlsFftBins, point.widthBins });
 		m_manualSpectrumComponent.setControlPoints(controlPoints);
 	}
 	std::vector<SharedEQCurvePoint> sharedEQPoints;
@@ -569,7 +572,7 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
 		std::vector<ManualSpectrumCurveComponent::ControlPoint> controlPoints;
 		controlPoints.reserve(sharedEQPoints.size());
 		for (const auto& point : sharedEQPoints)
-			controlPoints.push_back({ point.frequencyHz, point.gainDb });
+			controlPoints.push_back({ point.frequencyHz, point.gainDb, point.controlsFftBins, point.widthBins });
 		m_sharedEQCurveComponent.setControlPoints(controlPoints);
 	}
 	m_manualSpectrumRevision = processor.getManualSpectrumRevision();
@@ -610,7 +613,7 @@ void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 			std::vector<ManualSpectrumCurveComponent::ControlPoint> controlPoints;
 			controlPoints.reserve(manualPoints.size());
 			for (const auto& point : manualPoints)
-				controlPoints.push_back({ point.frequencyHz, point.gainDb });
+				controlPoints.push_back({ point.frequencyHz, point.gainDb, point.controlsFftBins, point.widthBins });
 			m_manualSpectrumComponent.setControlPoints(controlPoints);
 			m_manualSpectrumComponent.setFilterSettings({ manualFilterSettings.highPassFrequencyHz,
 				manualFilterSettings.highPassSlopeDbPerOctave, manualFilterSettings.lowPassFrequencyHz,
@@ -624,7 +627,7 @@ void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 		const auto& controlPoints = m_manualSpectrumComponent.getControlPoints();
 		manualPoints.reserve(controlPoints.size());
 		for (const auto& point : controlPoints)
-			manualPoints.push_back({ point.frequencyHz, point.gainDb });
+			manualPoints.push_back({ point.frequencyHz, point.gainDb, point.controlsFftBins, point.widthBins });
 		const auto componentFilterSettings = m_manualSpectrumComponent.getFilterSettings();
 		const ManualSpectrumFilterSettings filterSettings{ componentFilterSettings.highPassFrequencyHz,
 			componentFilterSettings.highPassSlopeDbPerOctave, componentFilterSettings.lowPassFrequencyHz,
@@ -647,7 +650,7 @@ void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 			std::vector<ManualSpectrumCurveComponent::ControlPoint> controlPoints;
 			controlPoints.reserve(sharedEQPoints.size());
 			for (const auto& point : sharedEQPoints)
-				controlPoints.push_back({ point.frequencyHz, point.gainDb });
+				controlPoints.push_back({ point.frequencyHz, point.gainDb, point.controlsFftBins, point.widthBins });
 			m_sharedEQCurveComponent.setControlPoints(controlPoints);
 			m_sharedEQCurveComponent.setFilterSettings({ sharedFilterSettings.highPassFrequencyHz,
 				sharedFilterSettings.highPassSlopeDbPerOctave, sharedFilterSettings.lowPassFrequencyHz,
@@ -662,7 +665,7 @@ void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 		const auto& controlPoints = m_sharedEQCurveComponent.getControlPoints();
 		sharedEQPoints.reserve(controlPoints.size());
 		for (const auto& point : controlPoints)
-			sharedEQPoints.push_back({ point.frequencyHz, point.gainDb });
+			sharedEQPoints.push_back({ point.frequencyHz, point.gainDb, point.controlsFftBins, point.widthBins });
 		const auto componentFilterSettings = m_sharedEQCurveComponent.getFilterSettings();
 		const ManualSpectrumFilterSettings filterSettings{ componentFilterSettings.highPassFrequencyHz,
 			componentFilterSettings.highPassSlopeDbPerOctave, componentFilterSettings.lowPassFrequencyHz,

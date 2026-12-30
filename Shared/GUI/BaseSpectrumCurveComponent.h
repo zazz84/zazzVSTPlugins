@@ -3,6 +3,8 @@
 #include <cmath>
 #include <JuceHeader.h>
 
+#include "../../../zazzVSTPlugins/zazzGUI/classes/Colors.h"
+
 /**
 	SpectrumCurveComponent
 	Draws a logarithmic-frequency, dB-scaled spectrum.
@@ -43,7 +45,9 @@ public:
 	}
 	void paint(juce::Graphics& g) override
 	{
-		g.fillAll(juce::Colours::black);
+		g.fillAll(zazzGUI::Colors::darkColor);
+		g.setColour(juce::Colours::black);
+		g.fillRect(getContentArea());
 
 		const auto plotArea = getPlotArea();
 		drawGrid(g, plotArea);
@@ -79,6 +83,9 @@ public:
 protected:
 	float mapX(int bin, const juce::Rectangle<float>& area) const
 	{
+		if (bin == m_firstBin)
+			return area.getX();
+
 		const float freq =
 			static_cast<float>(bin) * static_cast<float>(m_sampleRate)
 			/ static_cast<float>(m_fftSize);
@@ -118,14 +125,18 @@ protected:
 			path.startNewSubPath(x, y);
 		previousPointInRange = true;
 	}
-	juce::Rectangle<float> getPlotArea() const
+	virtual juce::Rectangle<int> getContentArea() const
+	{
+		return getLocalBounds();
+	}
+	virtual juce::Rectangle<float> getPlotArea() const
 	{
 		constexpr int leftMargin = 20;
 		constexpr int bottomMargin = 10;
 		constexpr int topMargin = 20;
 		constexpr int rightMargin = 30;
 
-		return getLocalBounds()
+		return getContentArea()
 			.reduced(rightMargin, topMargin)
 			.withTrimmedLeft(leftMargin)
 			.withTrimmedBottom(bottomMargin)
@@ -163,10 +174,12 @@ protected:
 		g.setFont(10.0f);
 		const float labelWidth = static_cast<float>(g.getCurrentFont().getStringWidth(label)) + 8.0f;
 		const float labelHeight = 16.0f;
-		const float labelX = juce::jlimit(0.0f,
-			juce::jmax(0.0f, static_cast<float>(getWidth()) - labelWidth),
-			x + 5.0f <= getWidth() - labelWidth ? x + 5.0f : x - labelWidth - 5.0f);
-		const juce::Rectangle<float> labelBounds(labelX, 1.0f, labelWidth, labelHeight);
+		const auto contentArea = getContentArea().toFloat();
+		const float rightEdge = contentArea.getRight();
+		const float labelX = juce::jlimit(contentArea.getX(),
+			juce::jmax(contentArea.getX(), rightEdge - labelWidth),
+			x + 5.0f <= rightEdge - labelWidth ? x + 5.0f : x - labelWidth - 5.0f);
+		const juce::Rectangle<float> labelBounds(labelX, contentArea.getY() + 1.0f, labelWidth, labelHeight);
 
 		g.setColour(juce::Colours::black.withAlpha(0.85f));
 		g.fillRoundedRectangle(labelBounds, 3.0f);
@@ -175,9 +188,9 @@ protected:
 	}
 	void updateFirstAndLastBin()
 	{
-		const float temp = (float)m_fftSize / (float)m_sampleRate;
-		m_firstBin = (int)(m_minFrequency * temp) + 1;
-		m_lastBin = (int)(m_maxFrequency * temp);
+		const float temp = static_cast<float>(m_fftSize) / static_cast<float>(m_sampleRate);
+		m_firstBin = static_cast<int>(std::ceil(m_minFrequency * temp));
+		m_lastBin = static_cast<int>(m_maxFrequency * temp);
 	}
 	void drawGrid(juce::Graphics& g, juce::Rectangle<float> area)
 	{
@@ -207,6 +220,7 @@ protected:
 	{
 		g.setColour(juce::Colours::white);
 		g.setFont(10.0f);
+		const int leftLabelX = getContentArea().getX() + 2;
 
 		// ==== Y AXIS (dB) ====
 		constexpr int numYTicks = 6;
@@ -219,7 +233,7 @@ protected:
 				m_minMagnitudeDb, m_maxMagnitudeDb);
 
 			g.drawText(juce::String((int)dbValue) + " dB",
-				2, (int)y - 7, 45, 14,
+				leftLabelX, (int)y - 7, 45, 14,
 				juce::Justification::centred);
 		}
 

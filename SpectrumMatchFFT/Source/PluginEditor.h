@@ -32,18 +32,21 @@ public:
 
 	static constexpr int CANVAS_WIDTH = 1 + 30 + 1;
 	static constexpr int CANVAS_HEIGHT = zazzGUI::GROUP_LABEL_HEIGHT + 
-										 zazzGUI::SPECTRUM_HEIGHT + 
-										 1 +
-										 zazzGUI::GROUP_LABEL_HEIGHT +
-										 zazzGUI::SPECTRUM_HEIGHT + 
-										 1 +
-										 zazzGUI::ROTARY_SLIDER_HEIGHT +
-										 1;
+											 zazzGUI::SPECTRUM_HEIGHT + 
+											 1 +
+											 zazzGUI::GROUP_LABEL_HEIGHT +
+											 zazzGUI::SPECTRUM_HEIGHT + 
+											 1 +
+											 zazzGUI::ROTARY_SLIDER_HEIGHT +
+											 1;
 
 	void paint(juce::Graphics&) override;
 	void resized() override;
 
 private:
+	static const juce::Colour INACTIVE_COLOUR;
+	static const juce::Colour ACTIVE_COLOUR;
+
 	void timerCallback() override;
 
 	SpectrumMatchFFTAudioProcessor& audioProcessor;

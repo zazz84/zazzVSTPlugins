@@ -3,12 +3,60 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <vector>
 
 #include <JuceHeader.h>
 
 #include "../../../zazzVSTPlugins/Shared/GUI/BaseSpectrumCurveComponent.h"
+#include "../../../zazzVSTPlugins/zazzGUI/classes/HorizontalSlider.h"
+#include "../../../zazzVSTPlugins/zazzGUI/classes/Colors.h"
+#include "../../../zazzVSTPlugins/zazzGUI/classes/TextButton.h"
+
+class ManualSpectrumBinWidthControl : public juce::Component
+{
+public:
+	ManualSpectrumBinWidthControl(int widthBins, int maximumWidthBins, float binWidthHz,
+		std::function<void(int)> widthChanged)
+		: m_binWidthHz(binWidthHz), m_widthChanged(std::move(widthChanged))
+	{
+		addAndMakeVisible(m_widthSlider);
+		m_widthSlider.setRange(1.0, static_cast<double>(maximumWidthBins), 1.0);
+		m_widthSlider.setSkewFactor(0.35);
+		m_widthSlider.setValue(widthBins, juce::dontSendNotification);
+		m_widthSlider.onValueChange = [this]
+		{
+			const int width = static_cast<int>(std::round(m_widthSlider.getValue()));
+			updateLabel(width);
+			if (m_widthChanged)
+				m_widthChanged(width);
+		};
+		addAndMakeVisible(m_widthLabel);
+		m_widthLabel.setJustificationType(juce::Justification::centred);
+		updateLabel(widthBins);
+	}
+
+	void resized() override
+	{
+		auto bounds = getLocalBounds().reduced(12);
+		m_widthLabel.setBounds(bounds.removeFromTop(24));
+		m_widthSlider.setBounds(bounds);
+	}
+
+private:
+	void updateLabel(int widthBins)
+	{
+		m_widthLabel.setText(juce::String(widthBins) + " bins  |  "
+			+ juce::String(static_cast<float>(widthBins) * m_binWidthHz, 1) + " Hz",
+			juce::dontSendNotification);
+	}
+
+	const float m_binWidthHz;
+	std::function<void(int)> m_widthChanged;
+	zazzGUI::HorizontalSlider m_widthSlider;
+	juce::Label m_widthLabel;
+};
 
 class ManualSpectrumCurveComponent : public BaseSpectrumCurveComponent
 {
@@ -17,6 +65,8 @@ public:
 	{
 		float frequencyHz;
 		float gainDb;
+		bool controlsFftBins = false;
+		int widthBins = 1;
 	};
 
 	struct FilterSettings
@@ -31,6 +81,19 @@ public:
 		: m_controlPoints{ { m_minFrequency, 0.0f }, { m_maxFrequency, 0.0f } },
 		  m_selectedPoints(m_controlPoints.size(), false)
 	{
+		addAndMakeVisible(m_resetButton);
+		m_resetButton.getTextButton().setClickingTogglesState(false);
+		m_resetButton.getTextButton().setColour(juce::TextButton::textColourOffId, zazzGUI::Colors::highlightColor);
+		m_resetButton.getTextButton().setColour(juce::TextButton::textColourOnId, zazzGUI::Colors::highlightColor);
+		m_resetButton.getTextButton().onClick = [this] { clearControlPoints(); };
+	}
+
+	void resized() override
+	{
+		const int pixelSize = getWidth() / CANVAS_WIDTH;
+		const int bottomBorderHeight = 3 * pixelSize;
+		m_resetButton.setBounds((getWidth() - 64) / 2,
+			getHeight() - (bottomBorderHeight + 18) / 2, 64, 18);
 	}
 
 	static constexpr int CANVAS_WIDTH = 1 + 30 + 1;
@@ -77,7 +140,22 @@ public:
 			else if (point.frequencyHz == m_maxFrequency)
 				maximumPoint.gainDb = point.gainDb;
 			else
-				interiorPoints.push_back(point);
+			{
+				auto interiorPoint = point;
+				if (interiorPoint.controlsFftBins)
+				{
+					const int minimumBin = getMinimumControlBin();
+					const int maximumBin = getMaximumControlBin();
+					if (minimumBin > maximumBin)
+						continue;
+					const int bin = juce::jlimit(minimumBin, maximumBin, frequencyToBin(interiorPoint.frequencyHz));
+					interiorPoint.frequencyHz = binToFrequency(bin);
+					interiorPoint.widthBins = juce::jlimit(1, getTotalBinCount(), interiorPoint.widthBins);
+				}
+				else
+					interiorPoint.widthBins = 1;
+				interiorPoints.push_back(interiorPoint);
+			}
 		}
 
 		std::stable_sort(interiorPoints.begin(), interiorPoints.end(),
@@ -119,7 +197,7 @@ public:
 			if (pointIndex == 0 || pointIndex == static_cast<int>(m_controlPoints.size()) - 1)
 				showFilterMenu(pointIndex == 0);
 			else if (pointIndex >= 0)
-				removePoint(pointIndex);
+				showPointMenu(pointIndex);
 			return;
 		}
 
@@ -221,6 +299,14 @@ public:
 		}
 		else
 		{
+			const auto& originalPoint = m_controlPoints[static_cast<size_t>(m_selectedPoint)];
+			point.controlsFftBins = originalPoint.controlsFftBins;
+			point.widthBins = originalPoint.widthBins;
+			if (point.controlsFftBins)
+			{
+				const int bin = constrainControlBin(m_selectedPoint, frequencyToBin(point.frequencyHz));
+				point.frequencyHz = binToFrequency(bin);
+			}
 			const float minimumSpacingHz = (m_maxFrequency - m_minFrequency) * 0.0001f;
 			if (m_selectedPoint > 0)
 				point.frequencyHz = juce::jmax(point.frequencyHz,
@@ -261,6 +347,14 @@ public:
 	}
 
 protected:
+	juce::Rectangle<int> getContentArea() const override
+	{
+		const int pixelSize = getWidth() / CANVAS_WIDTH;
+		return BaseSpectrumCurveComponent::getContentArea()
+			.reduced(pixelSize)
+			.withTrimmedBottom(2 * pixelSize);
+	}
+
 	void drawSpectrum(juce::Graphics& graphics, juce::Rectangle<float> area) override
 	{
 		if (area.getWidth() <= 0.0f || area.getHeight() <= 0.0f)
@@ -268,8 +362,8 @@ protected:
 
 		graphics.setColour(juce::Colours::lightgrey);
 		graphics.setFont(10.0f);
-		graphics.drawText("Click to add  |  double-click point to set 0 dB  |  right-click edge point for HP/LP slope  |  drag filter handle to set cutoff",
-			getLocalBounds().removeFromTop(18), juce::Justification::centredRight);
+		//graphics.drawText("Click to add  |  double-click point to set 0 dB  |  right-click point for FFT-bin mode/width or edge filter  |  drag filter handle to set cutoff",
+		//	getContentArea().removeFromTop(18).withTrimmedRight(72), juce::Justification::centredRight);
 
 		if (isDbInRange(0.0f))
 		{
@@ -279,13 +373,17 @@ protected:
 		}
 
 		juce::Path curve;
-		constexpr int curveSamples = 256;
-		bool previousPointInRange = false;
-		for (int sample = 0; sample <= curveSamples; ++sample)
+		const float minimumFrequencyGainDb = getManualGainDb(m_minFrequency) + getFilterGainDb(m_minFrequency);
+		bool previousPointInRange = isDbInRange(minimumFrequencyGainDb);
+		if (previousPointInRange)
+			curve.startNewSubPath(area.getX(), mapDbToY(minimumFrequencyGainDb, area));
+
+		for (int bin = 1; bin < getTotalBinCount(); ++bin)
 		{
-			const float fraction = static_cast<float>(sample) / curveSamples;
-			const float frequency = m_minFrequency * std::pow(m_maxFrequency / m_minFrequency, fraction);
-			const float gainDb = getManualGainDb(frequency) + getFilterGainDb(frequency);
+			const float frequency = binToFrequency(bin);
+			if (frequency < m_minFrequency || frequency > m_maxFrequency)
+				continue;
+			const float gainDb = getManualGainDbForBin(bin, frequency) + getFilterGainDb(frequency);
 			if (!isDbInRange(gainDb))
 			{
 				previousPointInRange = false;
@@ -300,8 +398,15 @@ protected:
 			previousPointInRange = true;
 		}
 
-		graphics.setColour(juce::Colours::orange);
-		graphics.strokePath(curve, juce::PathStrokeType(2.0f));
+		juce::PathStrokeType curveOutline(4.0f);
+		curveOutline.setEndStyle(juce::PathStrokeType::EndCapStyle::rounded);
+		graphics.setColour(zazzGUI::Colors::darkColor.withAlpha(UNSELECTED_OPACITY));
+		graphics.strokePath(curve, curveOutline);
+
+		juce::PathStrokeType curveStroke(2.2f);
+		curveStroke.setEndStyle(juce::PathStrokeType::EndCapStyle::rounded);
+		graphics.setColour(zazzGUI::Colors::highlightColor.withAlpha(UNSELECTED_OPACITY));
+		graphics.strokePath(curve, curveStroke);
 
 		for (size_t index = 0; index < m_controlPoints.size(); ++index)
 		{
@@ -309,19 +414,17 @@ protected:
 				|| (index + 1 == m_controlPoints.size() && m_filterSettings.lowPassSlopeDbPerOctave > 0))
 				continue;
 			const auto& point = m_controlPoints[index];
-			const float pointGainDb = getManualGainDb(point.frequencyHz) + getFilterGainDb(point.frequencyHz);
+			const float pointGainDb = (point.controlsFftBins ? point.gainDb : getManualGainDb(point.frequencyHz))
+				+ getFilterGainDb(point.frequencyHz);
 			if (!isDbInRange(pointGainDb))
 				continue;
 			const float x = mapFrequencyToX(point.frequencyHz, area);
 			const float y = mapDbToY(pointGainDb, area);
 			const bool isSelected = index < m_selectedPoints.size() && m_selectedPoints[index];
-			const float radius = isSelected ? 6.0f : 5.0f;
-			const juce::Rectangle<float> marker(x - radius, y - radius, radius * 2.0f, radius * 2.0f);
-
-			graphics.setColour(isSelected ? juce::Colours::orange : juce::Colours::black);
-			graphics.fillEllipse(marker);
-			graphics.setColour(juce::Colours::orange);
-			graphics.drawEllipse(marker, 2.0f);
+			const float radius = isSelected ? 6.5f : 5.0f;
+			const auto accent = isSelected || point.controlsFftBins
+				? zazzGUI::Colors::highlightColor : zazzGUI::Colors::lightColor;
+			drawControlMarker(graphics, { x, y }, radius, accent, isSelected ? 1.0f : UNSELECTED_OPACITY);
 		}
 
 		drawFilterHandle(graphics, area, true);
@@ -329,14 +432,38 @@ protected:
 
 		if (m_draggingMarquee)
 		{
-			graphics.setColour(juce::Colours::orange.withAlpha(0.18f));
+			graphics.setColour(zazzGUI::Colors::highlightColor.withAlpha(0.18f));
 			graphics.fillRect(m_marqueeArea);
-			graphics.setColour(juce::Colours::orange);
+			graphics.setColour(zazzGUI::Colors::highlightColor);
 			graphics.drawRect(m_marqueeArea, 1.0f);
 		}
 	}
 
 private:
+	void drawControlMarker(juce::Graphics& graphics, juce::Point<float> centre, float radius,
+		juce::Colour accent, float opacity) const
+	{
+		juce::Rectangle<float> marker(centre.x - radius, centre.y - radius, 2.0f * radius, 2.0f * radius);
+		graphics.setColour(zazzGUI::Colors::lightColor.withAlpha(opacity));
+		graphics.fillEllipse(marker);
+
+		marker.reduce(1.0f, 1.0f);
+		juce::ColourGradient gradient(zazzGUI::Colors::lightColor.withAlpha(opacity), marker.getX(), marker.getY(),
+			zazzGUI::Colors::darkColor.withAlpha(opacity), marker.getRight(), marker.getBottom(), false);
+		graphics.setGradientFill(gradient);
+		graphics.fillEllipse(marker);
+
+		graphics.setColour(zazzGUI::Colors::highlightColor.withAlpha(opacity));
+		graphics.drawEllipse(marker.expanded(1.0f), 2.2f);
+
+		const float indicatorSize = juce::jmax(2.0f, 0.3f * marker.getWidth());
+		graphics.setColour(accent.withAlpha(opacity));
+		graphics.fillEllipse(juce::Rectangle<float>(centre.x - 0.5f * indicatorSize,
+			centre.y - 0.5f * indicatorSize, indicatorSize, indicatorSize));
+	}
+
+	static constexpr float UNSELECTED_OPACITY = 0.7f;
+
 	static bool isValidSlope(int slope)
 	{
 		return slope == 0 || slope == 6 || slope == 12 || slope == 24 || slope == 48;
@@ -375,6 +502,85 @@ private:
 		});
 	}
 
+	void showPointMenu(int pointIndex)
+	{
+		const auto& point = m_controlPoints[static_cast<size_t>(pointIndex)];
+		const float pointFrequency = point.frequencyHz;
+		juce::PopupMenu menu;
+		menu.addItem(1, "Control specific FFT bins", true, point.controlsFftBins);
+		if (point.controlsFftBins)
+		{
+			const float widthHz = static_cast<float>(point.widthBins) * getBinWidthHz();
+			menu.addItem(2, "Set width... (" + juce::String(point.widthBins) + " bins / "
+				+ juce::String(widthHz, 1) + " Hz)");
+		}
+		menu.addSeparator();
+		menu.addItem(3, "Delete point");
+		juce::Component::SafePointer<ManualSpectrumCurveComponent> safeThis(this);
+		menu.showMenuAsync(juce::PopupMenu::Options{}, [safeThis, pointFrequency](int result)
+		{
+			if (safeThis == nullptr || result == 0)
+				return;
+			const auto found = std::find_if(safeThis->m_controlPoints.begin() + 1,
+				safeThis->m_controlPoints.end() - 1,
+				[pointFrequency](const ControlPoint& candidate) { return candidate.frequencyHz == pointFrequency; });
+			if (found == safeThis->m_controlPoints.end() - 1)
+				return;
+			const int currentIndex = static_cast<int>(std::distance(safeThis->m_controlPoints.begin(), found));
+			if (result == 1)
+			{
+				if (!found->controlsFftBins)
+				{
+					const int bin = safeThis->constrainControlBin(currentIndex,
+						safeThis->frequencyToBin(found->frequencyHz));
+					const float frequency = safeThis->binToFrequency(bin);
+					const float lowerFrequency = safeThis->m_controlPoints[static_cast<size_t>(currentIndex - 1)].frequencyHz;
+					const float upperFrequency = safeThis->m_controlPoints[static_cast<size_t>(currentIndex + 1)].frequencyHz;
+					if (bin >= safeThis->getMinimumControlBin() && bin <= safeThis->getMaximumControlBin()
+						&& frequency > lowerFrequency && frequency < upperFrequency)
+					{
+						found->frequencyHz = frequency;
+						found->controlsFftBins = true;
+					}
+				}
+				else
+				{
+					found->controlsFftBins = false;
+					found->widthBins = 1;
+				}
+			}
+			else if (result == 2)
+			{
+				const auto area = safeThis->getPlotArea();
+				const float x = safeThis->mapFrequencyToX(found->frequencyHz, area);
+				const float y = safeThis->mapDbToY(found->gainDb + safeThis->getFilterGainDb(found->frequencyHz), area);
+				const juce::Rectangle<int> anchor(static_cast<int>(std::round(x)) - 4,
+					static_cast<int>(std::round(y)) - 4, 8, 8);
+				juce::Component::SafePointer<ManualSpectrumCurveComponent> widthSafeThis(safeThis.getComponent());
+				auto widthControl = std::make_unique<ManualSpectrumBinWidthControl>(found->widthBins,
+					safeThis->getTotalBinCount(), safeThis->getBinWidthHz(),
+					[widthSafeThis, pointFrequency](int widthBins)
+					{
+						if (widthSafeThis == nullptr)
+							return;
+						const auto point = std::find_if(widthSafeThis->m_controlPoints.begin() + 1,
+							widthSafeThis->m_controlPoints.end() - 1,
+							[pointFrequency](const ControlPoint& candidate) { return candidate.frequencyHz == pointFrequency; });
+						if (point != widthSafeThis->m_controlPoints.end() - 1)
+						{
+							point->widthBins = widthBins;
+							widthSafeThis->repaint();
+						}
+					});
+				widthControl->setSize(280, 72);
+				juce::CallOutBox::launchAsynchronously(std::move(widthControl), anchor, safeThis.getComponent());
+			}
+			else if (result == 3)
+				safeThis->removePoint(currentIndex);
+			safeThis->repaint();
+		});
+	}
+
 	void removePointsOutsideActiveFilterRange()
 	{
 		const float lowerFrequency = m_filterSettings.highPassSlopeDbPerOctave > 0
@@ -392,14 +598,39 @@ private:
 		}
 	}
 
+	float getManualGainDbForBin(int bin, float frequency) const
+	{
+		float gainDb = getManualGainDb(frequency);
+		for (const auto& point : m_controlPoints)
+		{
+			if (!point.controlsFftBins)
+				continue;
+			const int centerBin = frequencyToBin(point.frequencyHz);
+			int firstBin = juce::jmax(0, centerBin - (point.widthBins - 1) / 2);
+			if (firstBin + point.widthBins > getTotalBinCount())
+				firstBin = getTotalBinCount() - point.widthBins;
+			if (bin >= firstBin && bin < firstBin + point.widthBins)
+				gainDb = point.gainDb;
+		}
+		return gainDb;
+	}
+
 	float getManualGainDb(float frequency) const
 	{
 		const auto upper = std::lower_bound(m_controlPoints.begin(), m_controlPoints.end(), frequency,
 			[](const ControlPoint& point, float value) { return point.frequencyHz < value; });
-		const float lowerFrequency = upper == m_controlPoints.begin() ? m_minFrequency : std::prev(upper)->frequencyHz;
-		const float lowerGainDb = upper == m_controlPoints.begin() ? 0.0f : std::prev(upper)->gainDb;
-		const float upperFrequency = upper == m_controlPoints.end() ? m_maxFrequency : upper->frequencyHz;
-		const float upperGainDb = upper == m_controlPoints.end() ? 0.0f : upper->gainDb;
+		auto lower = upper;
+		while (lower != m_controlPoints.begin() && std::prev(lower)->controlsFftBins)
+			--lower;
+		if (lower != m_controlPoints.begin())
+			--lower;
+		auto nextUpper = upper;
+		while (nextUpper != m_controlPoints.end() && nextUpper->controlsFftBins)
+			++nextUpper;
+		const float lowerFrequency = lower == m_controlPoints.end() ? m_minFrequency : lower->frequencyHz;
+		const float lowerGainDb = lower == m_controlPoints.end() ? 0.0f : lower->gainDb;
+		const float upperFrequency = nextUpper == m_controlPoints.end() ? m_maxFrequency : nextUpper->frequencyHz;
+		const float upperGainDb = nextUpper == m_controlPoints.end() ? 0.0f : nextUpper->gainDb;
 		if (upperFrequency <= lowerFrequency)
 			return upperGainDb;
 		const float fraction = (std::log(frequency) - std::log(lowerFrequency))
@@ -436,15 +667,55 @@ private:
 			return;
 		const float x = mapFrequencyToX(frequency, area);
 		const float y = mapDbToY(gainDb, area);
-		const float radius = 6.0f;
-		const juce::Rectangle<float> marker(x - radius, y - radius, radius * 2.0f, radius * 2.0f);
-		graphics.setColour(juce::Colours::black);
-		graphics.fillEllipse(marker);
-		graphics.setColour(juce::Colours::orange);
-		graphics.drawEllipse(marker, 2.0f);
+		drawControlMarker(graphics, { x, y }, 6.0f, zazzGUI::Colors::highlightColor, UNSELECTED_OPACITY);
+		graphics.setColour(zazzGUI::Colors::highlightColor.withAlpha(UNSELECTED_OPACITY));
 		graphics.setFont(10.0f);
 		graphics.drawText(juce::String(slope) + " dB/oct", juce::Rectangle<float>(x + 7.0f, y - 10.0f, 60.0f, 16.0f),
 			juce::Justification::centredLeft);
+	}
+
+	int getTotalBinCount() const
+	{
+		return juce::jmax(1, m_fftSize / 2 + 1);
+	}
+
+	float getBinWidthHz() const
+	{
+		return static_cast<float>(m_sampleRate) / static_cast<float>(m_fftSize);
+	}
+
+	int frequencyToBin(float frequency) const
+	{
+		return static_cast<int>(std::round(frequency / getBinWidthHz()));
+	}
+
+	float binToFrequency(int bin) const
+	{
+		return static_cast<float>(bin) * getBinWidthHz();
+	}
+
+	int getMinimumControlBin() const
+	{
+		return static_cast<int>(std::ceil(m_minFrequency / getBinWidthHz()));
+	}
+
+	int getMaximumControlBin() const
+	{
+		return static_cast<int>(std::floor(m_maxFrequency / getBinWidthHz()));
+	}
+
+	int constrainControlBin(int pointIndex, int requestedBin) const
+	{
+		int minimumBin = getMinimumControlBin();
+		int maximumBin = getMaximumControlBin();
+		if (pointIndex > 0)
+			minimumBin = juce::jmax(minimumBin, static_cast<int>(std::floor(
+				m_controlPoints[static_cast<size_t>(pointIndex - 1)].frequencyHz / getBinWidthHz())) + 1);
+		if (pointIndex + 1 < static_cast<int>(m_controlPoints.size()))
+			maximumBin = juce::jmin(maximumBin, static_cast<int>(std::ceil(
+				m_controlPoints[static_cast<size_t>(pointIndex + 1)].frequencyHz / getBinWidthHz())) - 1);
+		return minimumBin <= maximumBin ? juce::jlimit(minimumBin, maximumBin, requestedBin)
+			: frequencyToBin(m_controlPoints[static_cast<size_t>(pointIndex)].frequencyHz);
 	}
 
 	void clearSelection()
@@ -528,8 +799,12 @@ private:
 				continue;
 
 			const bool isEndpoint = index == 0 || index + 1 == m_dragStartPoints.size();
-			m_controlPoints[index].frequencyHz = isEndpoint ? m_dragStartPoints[index].frequencyHz
+			const float requestedFrequency = isEndpoint ? m_dragStartPoints[index].frequencyHz
 				: std::pow(10.0f, std::log10(m_dragStartPoints[index].frequencyHz) + logShift);
+			m_controlPoints[index].frequencyHz = isEndpoint ? requestedFrequency
+				: (m_dragStartPoints[index].controlsFftBins
+					? binToFrequency(constrainControlBin(static_cast<int>(index), frequencyToBin(requestedFrequency)))
+					: requestedFrequency);
 			m_controlPoints[index].gainDb = juce::jlimit(m_minMagnitudeDb, m_maxMagnitudeDb,
 				m_dragStartPoints[index].gainDb + gainShift);
 		}
@@ -575,7 +850,8 @@ private:
 			const bool isActiveLowPass = index + 1 == m_controlPoints.size() && m_filterSettings.lowPassSlopeDbPerOctave > 0;
 			const float frequency = isActiveHighPass ? m_filterSettings.highPassFrequencyHz
 				: (isActiveLowPass ? m_filterSettings.lowPassFrequencyHz : point.frequencyHz);
-			const float gainDb = getManualGainDb(frequency) + getFilterGainDb(frequency);
+			const float manualGainDb = point.controlsFftBins ? point.gainDb : getManualGainDb(frequency);
+			const float gainDb = manualGainDb + getFilterGainDb(frequency);
 			if (!isDbInRange(gainDb))
 				continue;
 			const float dx = position.x - mapFrequencyToX(frequency, area);
@@ -604,6 +880,7 @@ private:
 
 	std::vector<ControlPoint> m_controlPoints;
 	FilterSettings m_filterSettings;
+	zazzGUI::TextButton m_resetButton{ "Reset" };
 	std::vector<bool> m_selectedPoints;
 	std::vector<ControlPoint> m_dragStartPoints;
 	juce::Point<float> m_mouseDownPosition;
