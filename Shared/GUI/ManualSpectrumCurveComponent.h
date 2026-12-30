@@ -18,8 +18,9 @@ class ManualSpectrumBinWidthControl : public juce::Component
 {
 public:
 	ManualSpectrumBinWidthControl(int widthBins, int maximumWidthBins, float binWidthHz,
-		std::function<void(int)> widthChanged)
-		: m_binWidthHz(binWidthHz), m_widthChanged(std::move(widthChanged))
+		std::function<void(int)> widthChanged, std::function<void()> gainInverted)
+		: m_binWidthHz(binWidthHz), m_widthChanged(std::move(widthChanged)),
+		  m_gainInverted(std::move(gainInverted))
 	{
 		addAndMakeVisible(m_widthSlider);
 		m_widthSlider.setRange(1.0, static_cast<double>(maximumWidthBins), 1.0);
@@ -34,14 +35,31 @@ public:
 		};
 		addAndMakeVisible(m_widthLabel);
 		m_widthLabel.setJustificationType(juce::Justification::centred);
+		m_widthLabel.setFont(juce::Font(10.0f));
+		addAndMakeVisible(m_inverseButton);
+		m_inverseButton.setClickingTogglesState(false);
+		m_inverseButton.getTextButton().onClick = [this]
+		{
+			if (m_gainInverted)
+				m_gainInverted();
+		};
+		m_inverseButton.setBorder(10);
 		updateLabel(widthBins);
 	}
 
 	void resized() override
 	{
-		auto bounds = getLocalBounds().reduced(12);
-		m_widthLabel.setBounds(bounds.removeFromTop(24));
-		m_widthSlider.setBounds(bounds);
+		auto bounds = getLocalBounds();
+		const int height = bounds.getHeight() / 3;
+		const int width = bounds.getWidth();
+
+		m_widthLabel.setSize(width, height);
+		m_widthSlider.setSize(width, height);
+		m_inverseButton.setSize(width, height);
+
+		m_widthLabel.setTopLeftPosition(bounds.getX(), bounds.getY());
+		m_widthSlider.setTopLeftPosition(bounds.getX(), bounds.getY() + height);
+		m_inverseButton.setTopLeftPosition(bounds.getX(), bounds.getY() + 2 * height);
 	}
 
 private:
@@ -54,8 +72,10 @@ private:
 
 	const float m_binWidthHz;
 	std::function<void(int)> m_widthChanged;
+	std::function<void()> m_gainInverted;
 	zazzGUI::HorizontalSlider m_widthSlider;
 	juce::Label m_widthLabel;
+	zazzGUI::TextButton m_inverseButton{ "Inverse" };
 };
 
 class ManualSpectrumCurveComponent : public BaseSpectrumCurveComponent
@@ -94,6 +114,7 @@ public:
 		const int bottomBorderHeight = 3 * pixelSize;
 		m_resetButton.setBounds((getWidth() - 64) / 2,
 			getHeight() - (bottomBorderHeight + 18) / 2, 64, 18);
+		updateBinWidthControlPosition();
 	}
 
 	static constexpr int CANVAS_WIDTH = 1 + 30 + 1;
@@ -170,14 +191,17 @@ public:
 		m_controlPoints.push_back(maximumPoint);
 		m_selectedPoint = -1;
 		m_selectedPoints.assign(m_controlPoints.size(), false);
+		updateBinWidthControl();
 		repaint();
 	}
 
 	void clearControlPoints()
 	{
 		m_controlPoints = { { m_minFrequency, 0.0f }, { m_maxFrequency, 0.0f } };
+		m_filterSettings = {};
 		m_selectedPoint = -1;
 		m_selectedPoints.assign(m_controlPoints.size(), false);
+		updateBinWidthControl();
 		repaint();
 	}
 
@@ -215,6 +239,7 @@ public:
 			m_draggingSelection = wasSelected && getSelectedPointCount() > 1;
 			if (m_draggingSelection)
 				m_dragStartPoints = m_controlPoints;
+			updateBinWidthControl();
 			repaint();
 			return;
 		}
@@ -225,6 +250,7 @@ public:
 		m_mouseDownOnPlot = true;
 		m_draggingMarquee = false;
 		m_marqueeArea = {};
+		updateBinWidthControl();
 		repaint();
 	}
 
@@ -268,6 +294,7 @@ public:
 		if (m_draggingSelection)
 		{
 			dragSelectedPoints(event.position, area);
+			updateBinWidthControlPosition();
 			return;
 		}
 
@@ -323,6 +350,7 @@ public:
 
 		if (!isHighPassHandle && !isLowPassHandle)
 			m_controlPoints[static_cast<size_t>(m_selectedPoint)] = point;
+		updateBinWidthControlPosition();
 		repaint();
 	}
 
@@ -343,6 +371,7 @@ public:
 		m_selectedPoint = -1;
 		m_draggingSelection = false;
 		m_dragStartPoints.clear();
+		updateBinWidthControl();
 		repaint();
 	}
 
@@ -469,6 +498,84 @@ private:
 		return slope == 0 || slope == 6 || slope == 12 || slope == 24 || slope == 48;
 	}
 
+	void updateBinWidthControl()
+	{
+		int selectedIndex = -1;
+		if (getSelectedPointCount() == 1)
+		{
+			for (size_t index = 1; index + 1 < m_controlPoints.size(); ++index)
+			{
+				if (m_selectedPoints[index] && m_controlPoints[index].controlsFftBins)
+				{
+					selectedIndex = static_cast<int>(index);
+					break;
+				}
+			}
+		}
+
+		if (selectedIndex < 0)
+		{
+			m_binWidthCallout.reset();
+			m_binWidthControl.reset();
+			m_binWidthControlPointIndex = -1;
+			return;
+		}
+
+		if (m_binWidthCallout != nullptr && m_binWidthControlPointIndex == selectedIndex)
+		{
+			updateBinWidthControlPosition();
+			return;
+		}
+
+		m_binWidthCallout.reset();
+		m_binWidthControl.reset();
+		m_binWidthControlPointIndex = selectedIndex;
+		m_binWidthControl = std::make_unique<ManualSpectrumBinWidthControl>(
+			m_controlPoints[static_cast<size_t>(selectedIndex)].widthBins,
+			getTotalBinCount(), getBinWidthHz(),
+			[this, selectedIndex](int widthBins)
+			{
+				if (selectedIndex < static_cast<int>(m_controlPoints.size()) - 1
+					&& m_controlPoints[static_cast<size_t>(selectedIndex)].controlsFftBins)
+				{
+					m_controlPoints[static_cast<size_t>(selectedIndex)].widthBins = widthBins;
+					repaint();
+				}
+			},
+			[this, selectedIndex]
+			{
+				if (selectedIndex < static_cast<int>(m_controlPoints.size()) - 1
+					&& m_controlPoints[static_cast<size_t>(selectedIndex)].controlsFftBins)
+				{
+					m_controlPoints[static_cast<size_t>(selectedIndex)].gainDb *= -1.0f;
+					updateBinWidthControlPosition();
+					repaint();
+				}
+			});
+		m_binWidthControl->setSize(150, 60);
+		const auto& point = m_controlPoints[static_cast<size_t>(selectedIndex)];
+		const auto area = getPlotArea();
+		const int markerX = static_cast<int>(std::round(mapFrequencyToX(point.frequencyHz, area)));
+		const int markerY = static_cast<int>(std::round(mapDbToY(
+			point.gainDb + getFilterGainDb(point.frequencyHz), area)));
+		const juce::Rectangle<int> anchor(markerX - 4, markerY - 4, 8, 8);
+		m_binWidthCallout = std::make_unique<juce::CallOutBox>(*m_binWidthControl, anchor, this);
+	}
+
+	void updateBinWidthControlPosition()
+	{
+		if (m_binWidthCallout == nullptr || m_binWidthControlPointIndex <= 0
+			|| m_binWidthControlPointIndex >= static_cast<int>(m_controlPoints.size()) - 1)
+			return;
+
+		const auto& point = m_controlPoints[static_cast<size_t>(m_binWidthControlPointIndex)];
+		const auto area = getPlotArea();
+		const int markerX = static_cast<int>(std::round(mapFrequencyToX(point.frequencyHz, area)));
+		const int markerY = static_cast<int>(std::round(mapDbToY(
+			point.gainDb + getFilterGainDb(point.frequencyHz), area)));
+		m_binWidthCallout->updatePosition({ markerX - 4, markerY - 4, 8, 8 }, getLocalBounds());
+	}
+
 	void showFilterMenu(bool highPass)
 	{
 		juce::PopupMenu menu;
@@ -508,14 +615,8 @@ private:
 		const float pointFrequency = point.frequencyHz;
 		juce::PopupMenu menu;
 		menu.addItem(1, "Control specific FFT bins", true, point.controlsFftBins);
-		if (point.controlsFftBins)
-		{
-			const float widthHz = static_cast<float>(point.widthBins) * getBinWidthHz();
-			menu.addItem(2, "Set width... (" + juce::String(point.widthBins) + " bins / "
-				+ juce::String(widthHz, 1) + " Hz)");
-		}
 		menu.addSeparator();
-		menu.addItem(3, "Delete point");
+		menu.addItem(2, "Delete point");
 		juce::Component::SafePointer<ManualSpectrumCurveComponent> safeThis(this);
 		menu.showMenuAsync(juce::PopupMenu::Options{}, [safeThis, pointFrequency](int result)
 		{
@@ -548,34 +649,9 @@ private:
 					found->controlsFftBins = false;
 					found->widthBins = 1;
 				}
+				safeThis->updateBinWidthControl();
 			}
 			else if (result == 2)
-			{
-				const auto area = safeThis->getPlotArea();
-				const float x = safeThis->mapFrequencyToX(found->frequencyHz, area);
-				const float y = safeThis->mapDbToY(found->gainDb + safeThis->getFilterGainDb(found->frequencyHz), area);
-				const juce::Rectangle<int> anchor(static_cast<int>(std::round(x)) - 4,
-					static_cast<int>(std::round(y)) - 4, 8, 8);
-				juce::Component::SafePointer<ManualSpectrumCurveComponent> widthSafeThis(safeThis.getComponent());
-				auto widthControl = std::make_unique<ManualSpectrumBinWidthControl>(found->widthBins,
-					safeThis->getTotalBinCount(), safeThis->getBinWidthHz(),
-					[widthSafeThis, pointFrequency](int widthBins)
-					{
-						if (widthSafeThis == nullptr)
-							return;
-						const auto point = std::find_if(widthSafeThis->m_controlPoints.begin() + 1,
-							widthSafeThis->m_controlPoints.end() - 1,
-							[pointFrequency](const ControlPoint& candidate) { return candidate.frequencyHz == pointFrequency; });
-						if (point != widthSafeThis->m_controlPoints.end() - 1)
-						{
-							point->widthBins = widthBins;
-							widthSafeThis->repaint();
-						}
-					});
-				widthControl->setSize(280, 72);
-				juce::CallOutBox::launchAsynchronously(std::move(widthControl), anchor, safeThis.getComponent());
-			}
-			else if (result == 3)
 				safeThis->removePoint(currentIndex);
 			safeThis->repaint();
 		});
@@ -596,6 +672,7 @@ private:
 				m_selectedPoints.erase(m_selectedPoints.begin() + index);
 			}
 		}
+		updateBinWidthControl();
 	}
 
 	float getManualGainDbForBin(int bin, float frequency) const
@@ -721,6 +798,7 @@ private:
 	void clearSelection()
 	{
 		m_selectedPoints.assign(m_controlPoints.size(), false);
+		updateBinWidthControl();
 	}
 
 	bool isPointSelected(int pointIndex) const
@@ -750,6 +828,7 @@ private:
 		m_selectedPoints.insert(m_selectedPoints.begin() + static_cast<std::ptrdiff_t>(insertionIndex), false);
 		clearSelection();
 		m_selectedPoints[insertionIndex] = true;
+		updateBinWidthControl();
 	}
 
 	void selectPointsInMarquee()
@@ -763,6 +842,7 @@ private:
 			if (m_marqueeArea.contains(markerPosition))
 				m_selectedPoints[index] = true;
 		}
+		updateBinWidthControl();
 	}
 
 	void dragSelectedPoints(juce::Point<float> position, juce::Rectangle<float> area)
@@ -875,17 +955,21 @@ private:
 		m_controlPoints.erase(m_controlPoints.begin() + pointIndex);
 		m_selectedPoints.erase(m_selectedPoints.begin() + pointIndex);
 		m_selectedPoint = -1;
+		updateBinWidthControl();
 		repaint();
 	}
 
 	std::vector<ControlPoint> m_controlPoints;
 	FilterSettings m_filterSettings;
 	zazzGUI::TextButton m_resetButton{ "Reset" };
+	std::unique_ptr<ManualSpectrumBinWidthControl> m_binWidthControl;
+	std::unique_ptr<juce::CallOutBox> m_binWidthCallout;
 	std::vector<bool> m_selectedPoints;
 	std::vector<ControlPoint> m_dragStartPoints;
 	juce::Point<float> m_mouseDownPosition;
 	juce::Rectangle<float> m_marqueeArea;
 	int m_selectedPoint = -1;
+	int m_binWidthControlPointIndex = -1;
 	bool m_mouseDownOnPlot = false;
 	bool m_draggingMarquee = false;
 	bool m_draggingSelection = false;
