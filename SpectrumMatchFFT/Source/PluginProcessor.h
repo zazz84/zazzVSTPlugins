@@ -34,19 +34,29 @@ struct SharedEQCurvePoint
 	float gainDb;
 };
 
+struct ManualSpectrumFilterSettings
+{
+	float highPassFrequencyHz = 20.0f;
+	int highPassSlopeDbPerOctave = 0;
+	float lowPassFrequencyHz = 20000.0f;
+	int lowPassSlopeDbPerOctave = 0;
+};
+
 class SharedEQCurveResource
 {
 public:
 	static constexpr size_t curveSampleCount = 2049;
 
-	bool setPoints(const std::vector<SharedEQCurvePoint>& points);
-	bool copyPoints(std::vector<SharedEQCurvePoint>& points) const;
-	bool copyCurve(std::array<float, curveSampleCount>& curveDb, bool& active) const;
+	bool setPoints(const std::vector<SharedEQCurvePoint>& points, const ManualSpectrumFilterSettings& filterSettings);
+	bool copyPoints(std::vector<SharedEQCurvePoint>& points, ManualSpectrumFilterSettings& filterSettings) const;
+	bool copyCurve(std::array<float, curveSampleCount>& curveDb, bool& active,
+		ManualSpectrumFilterSettings& filterSettings) const;
 	unsigned int getRevision() const noexcept { return m_revision.load(std::memory_order_acquire); }
 
 private:
 	mutable juce::CriticalSection m_pointsLock;
 	std::vector<SharedEQCurvePoint> m_points;
+	ManualSpectrumFilterSettings m_filterSettings;
 	std::array<std::atomic<float>, curveSampleCount> m_curveDb{};
 	std::atomic<bool> m_active{ false };
 	std::atomic<unsigned int> m_sequence{ 0 };
@@ -173,19 +183,24 @@ public:
 	size_t getNumMatchInstances() const { return m_spectrumMatchFFT.size(); }
 	int getNumBins() const { return m_spectrumMatchFFT.front()->getNumBins(); }
 	int getFFTSize() const { return m_spectrumMatchFFT.front()->getFFTSize(); }
-	bool setManualSpectrumPoints(const std::vector<ManualSpectrumPoint>& points, bool forceUpdate = false);
-	bool copyManualSpectrumPoints(std::vector<ManualSpectrumPoint>& points) const;
+	bool setManualSpectrumPoints(const std::vector<ManualSpectrumPoint>& points,
+		const ManualSpectrumFilterSettings& filterSettings, bool forceUpdate = false);
+	bool copyManualSpectrumPoints(std::vector<ManualSpectrumPoint>& points, ManualSpectrumFilterSettings& filterSettings) const;
 	unsigned int getManualSpectrumRevision() const noexcept { return m_manualSpectrumRevision.load(std::memory_order_acquire); }
-	bool setSharedEQCurvePoints(const std::vector<SharedEQCurvePoint>& points);
-	bool copySharedEQCurvePoints(std::vector<SharedEQCurvePoint>& points) const;
+	bool setSharedEQCurvePoints(const std::vector<SharedEQCurvePoint>& points,
+		const ManualSpectrumFilterSettings& filterSettings);
+	bool copySharedEQCurvePoints(std::vector<SharedEQCurvePoint>& points,
+		ManualSpectrumFilterSettings& filterSettings) const;
 	unsigned int getSharedEQCurveRevision() const noexcept;
 	bool copySummedFilterSpectrum(std::vector<float>& destination) const;
 	zazzDSP::SpectrumMatchFFT& getSpectrumMatchFFT(size_t instanceIndex) { return *m_spectrumMatchFFT.at(instanceIndex); }
 	const zazzDSP::SpectrumMatchFFT& getSpectrumMatchFFT(size_t instanceIndex) const { return *m_spectrumMatchFFT.at(instanceIndex); }
 
 private:
-	bool copySharedEQCurvePointsFromState(std::vector<SharedEQCurvePoint>& points) const;
-	void storeSharedEQCurvePointsInState(const std::vector<SharedEQCurvePoint>& points);
+	bool copySharedEQCurvePointsFromState(std::vector<SharedEQCurvePoint>& points,
+		ManualSpectrumFilterSettings& filterSettings) const;
+	void storeSharedEQCurvePointsInState(const std::vector<SharedEQCurvePoint>& points,
+		const ManualSpectrumFilterSettings& filterSettings);
 
 	std::vector<std::unique_ptr<zazzDSP::SpectrumMatchFFT>> m_spectrumMatchFFT;
 	juce::SharedResourcePointer<SharedEQCurveResource> m_sharedEQCurve;

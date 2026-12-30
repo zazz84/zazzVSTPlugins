@@ -19,6 +19,14 @@ public:
 		float gainDb;
 	};
 
+	struct FilterSettings
+	{
+		float highPassFrequencyHz = 20.0f;
+		int highPassSlopeDbPerOctave = 0;
+		float lowPassFrequencyHz = 20000.0f;
+		int lowPassSlopeDbPerOctave = 0;
+	};
+
 	ManualSpectrumCurveComponent()
 		: m_controlPoints{ { m_minFrequency, 0.0f }, { m_maxFrequency, 0.0f } },
 		  m_selectedPoints(m_controlPoints.size(), false)
@@ -30,6 +38,26 @@ public:
 	const std::vector<ControlPoint>& getControlPoints() const noexcept
 	{
 		return m_controlPoints;
+	}
+
+	FilterSettings getFilterSettings() const noexcept
+	{
+		return m_filterSettings;
+	}
+
+	void setFilterSettings(const FilterSettings& settings)
+	{
+		m_filterSettings.highPassFrequencyHz = juce::jlimit(m_minFrequency, m_maxFrequency,
+			std::isfinite(settings.highPassFrequencyHz) ? settings.highPassFrequencyHz : m_minFrequency);
+		m_filterSettings.highPassSlopeDbPerOctave = isValidSlope(settings.highPassSlopeDbPerOctave)
+			? settings.highPassSlopeDbPerOctave : 0;
+		m_filterSettings.lowPassFrequencyHz = juce::jlimit(m_minFrequency, m_maxFrequency,
+			std::isfinite(settings.lowPassFrequencyHz) ? settings.lowPassFrequencyHz : m_maxFrequency);
+		m_filterSettings.lowPassSlopeDbPerOctave = isValidSlope(settings.lowPassSlopeDbPerOctave)
+			? settings.lowPassSlopeDbPerOctave : 0;
+		if (m_filterSettings.highPassFrequencyHz > m_filterSettings.lowPassFrequencyHz)
+			m_filterSettings.highPassFrequencyHz = m_filterSettings.lowPassFrequencyHz;
+		repaint();
 	}
 
 	void setControlPoints(const std::vector<ControlPoint>& points)
@@ -88,7 +116,9 @@ public:
 
 		if (event.mods.isRightButtonDown())
 		{
-			if (pointIndex >= 0)
+			if (pointIndex == 0 || pointIndex == static_cast<int>(m_controlPoints.size()) - 1)
+				showFilterMenu(pointIndex == 0);
+			else if (pointIndex >= 0)
 				removePoint(pointIndex);
 			return;
 		}
@@ -167,8 +197,25 @@ public:
 			return;
 
 		auto point = pointFromPosition(event.position, area);
+		const bool isHighPassHandle = m_selectedPoint == 0 && m_filterSettings.highPassSlopeDbPerOctave > 0;
+		const bool isLowPassHandle = m_selectedPoint == static_cast<int>(m_controlPoints.size()) - 1
+			&& m_filterSettings.lowPassSlopeDbPerOctave > 0;
 		const bool isEndpoint = m_selectedPoint == 0 || m_selectedPoint == static_cast<int>(m_controlPoints.size()) - 1;
-		if (isEndpoint)
+		if (isHighPassHandle)
+		{
+			const float upperLimit = m_filterSettings.lowPassSlopeDbPerOctave > 0
+				? m_filterSettings.lowPassFrequencyHz : m_maxFrequency;
+			m_filterSettings.highPassFrequencyHz = juce::jlimit(m_minFrequency, upperLimit, point.frequencyHz);
+			removePointsOutsideActiveFilterRange();
+		}
+		else if (isLowPassHandle)
+		{
+			const float lowerLimit = m_filterSettings.highPassSlopeDbPerOctave > 0
+				? m_filterSettings.highPassFrequencyHz : m_minFrequency;
+			m_filterSettings.lowPassFrequencyHz = juce::jlimit(lowerLimit, m_maxFrequency, point.frequencyHz);
+			removePointsOutsideActiveFilterRange();
+		}
+		else if (isEndpoint)
 		{
 			point.frequencyHz = m_controlPoints[static_cast<size_t>(m_selectedPoint)].frequencyHz;
 		}
@@ -188,7 +235,8 @@ public:
 				point.frequencyHz = m_controlPoints[static_cast<size_t>(m_selectedPoint)].frequencyHz;
 		}
 
-		m_controlPoints[static_cast<size_t>(m_selectedPoint)] = point;
+		if (!isHighPassHandle && !isLowPassHandle)
+			m_controlPoints[static_cast<size_t>(m_selectedPoint)] = point;
 		repaint();
 	}
 
@@ -220,20 +268,36 @@ protected:
 
 		graphics.setColour(juce::Colours::lightgrey);
 		graphics.setFont(10.0f);
-		graphics.drawText("Click to add  |  double-click point to set 0 dB  |  drag area to select (Shift: add)  |  drag selected points to move",
+		graphics.drawText("Click to add  |  double-click point to set 0 dB  |  right-click edge point for HP/LP slope  |  drag filter handle to set cutoff",
 			getLocalBounds().removeFromTop(18), juce::Justification::centredRight);
 
-		const float zeroDbY = mapDbToY(0.0f, area);
-		graphics.setColour(juce::Colours::darkgrey);
-		graphics.drawHorizontalLine(static_cast<int>(std::round(zeroDbY)), area.getX(), area.getRight());
+		if (isDbInRange(0.0f))
+		{
+			const float zeroDbY = mapDbToY(0.0f, area);
+			graphics.setColour(juce::Colours::darkgrey);
+			graphics.drawHorizontalLine(static_cast<int>(std::round(zeroDbY)), area.getX(), area.getRight());
+		}
 
 		juce::Path curve;
-		curve.startNewSubPath(mapFrequencyToX(m_controlPoints.front().frequencyHz, area),
-			mapDbToY(m_controlPoints.front().gainDb, area));
-		for (size_t index = 1; index < m_controlPoints.size(); ++index)
+		constexpr int curveSamples = 256;
+		bool previousPointInRange = false;
+		for (int sample = 0; sample <= curveSamples; ++sample)
 		{
-			const auto& point = m_controlPoints[index];
-			curve.lineTo(mapFrequencyToX(point.frequencyHz, area), mapDbToY(point.gainDb, area));
+			const float fraction = static_cast<float>(sample) / curveSamples;
+			const float frequency = m_minFrequency * std::pow(m_maxFrequency / m_minFrequency, fraction);
+			const float gainDb = getManualGainDb(frequency) + getFilterGainDb(frequency);
+			if (!isDbInRange(gainDb))
+			{
+				previousPointInRange = false;
+				continue;
+			}
+
+			const auto position = juce::Point<float>(mapFrequencyToX(frequency, area), mapDbToY(gainDb, area));
+			if (previousPointInRange)
+				curve.lineTo(position);
+			else
+				curve.startNewSubPath(position);
+			previousPointInRange = true;
 		}
 
 		graphics.setColour(juce::Colours::orange);
@@ -241,9 +305,15 @@ protected:
 
 		for (size_t index = 0; index < m_controlPoints.size(); ++index)
 		{
+			if ((index == 0 && m_filterSettings.highPassSlopeDbPerOctave > 0)
+				|| (index + 1 == m_controlPoints.size() && m_filterSettings.lowPassSlopeDbPerOctave > 0))
+				continue;
 			const auto& point = m_controlPoints[index];
+			const float pointGainDb = getManualGainDb(point.frequencyHz) + getFilterGainDb(point.frequencyHz);
+			if (!isDbInRange(pointGainDb))
+				continue;
 			const float x = mapFrequencyToX(point.frequencyHz, area);
-			const float y = mapDbToY(point.gainDb, area);
+			const float y = mapDbToY(pointGainDb, area);
 			const bool isSelected = index < m_selectedPoints.size() && m_selectedPoints[index];
 			const float radius = isSelected ? 6.0f : 5.0f;
 			const juce::Rectangle<float> marker(x - radius, y - radius, radius * 2.0f, radius * 2.0f);
@@ -253,6 +323,9 @@ protected:
 			graphics.setColour(juce::Colours::orange);
 			graphics.drawEllipse(marker, 2.0f);
 		}
+
+		drawFilterHandle(graphics, area, true);
+		drawFilterHandle(graphics, area, false);
 
 		if (m_draggingMarquee)
 		{
@@ -264,6 +337,116 @@ protected:
 	}
 
 private:
+	static bool isValidSlope(int slope)
+	{
+		return slope == 0 || slope == 6 || slope == 12 || slope == 24 || slope == 48;
+	}
+
+	void showFilterMenu(bool highPass)
+	{
+		juce::PopupMenu menu;
+		menu.addItem(1, "Off", true, (highPass ? m_filterSettings.highPassSlopeDbPerOctave
+			: m_filterSettings.lowPassSlopeDbPerOctave) == 0);
+		menu.addSeparator();
+		for (const int slope : { 6, 12, 24, 48 })
+			menu.addItem(slope, juce::String(slope) + " dB/octave", true,
+				(highPass ? m_filterSettings.highPassSlopeDbPerOctave : m_filterSettings.lowPassSlopeDbPerOctave) == slope);
+		juce::Component::SafePointer<ManualSpectrumCurveComponent> safeThis(this);
+		menu.showMenuAsync(juce::PopupMenu::Options{}, [safeThis, highPass](int result)
+		{
+			if (safeThis == nullptr || result == 0)
+				return;
+			auto& settings = safeThis->m_filterSettings;
+			int& slope = highPass ? settings.highPassSlopeDbPerOctave : settings.lowPassSlopeDbPerOctave;
+			float& frequency = highPass ? settings.highPassFrequencyHz : settings.lowPassFrequencyHz;
+			const float oppositeFrequency = highPass ? settings.lowPassFrequencyHz : settings.highPassFrequencyHz;
+			const int oppositeSlope = highPass ? settings.lowPassSlopeDbPerOctave : settings.highPassSlopeDbPerOctave;
+			if (result == 1)
+				slope = 0;
+			else if (isValidSlope(result))
+			{
+				slope = result;
+				if (highPass && frequency == safeThis->m_minFrequency)
+					frequency = juce::jmin(100.0f, oppositeSlope > 0 ? oppositeFrequency : safeThis->m_maxFrequency);
+				if (!highPass && frequency == safeThis->m_maxFrequency)
+					frequency = juce::jmax(10000.0f, oppositeSlope > 0 ? oppositeFrequency : safeThis->m_minFrequency);
+			}
+			safeThis->repaint();
+		});
+	}
+
+	void removePointsOutsideActiveFilterRange()
+	{
+		const float lowerFrequency = m_filterSettings.highPassSlopeDbPerOctave > 0
+			? m_filterSettings.highPassFrequencyHz : m_minFrequency;
+		const float upperFrequency = m_filterSettings.lowPassSlopeDbPerOctave > 0
+			? m_filterSettings.lowPassFrequencyHz : m_maxFrequency;
+		for (int index = static_cast<int>(m_controlPoints.size()) - 2; index > 0; --index)
+		{
+			const float frequency = m_controlPoints[static_cast<size_t>(index)].frequencyHz;
+			if (frequency <= lowerFrequency || frequency >= upperFrequency)
+			{
+				m_controlPoints.erase(m_controlPoints.begin() + index);
+				m_selectedPoints.erase(m_selectedPoints.begin() + index);
+			}
+		}
+	}
+
+	float getManualGainDb(float frequency) const
+	{
+		const auto upper = std::lower_bound(m_controlPoints.begin(), m_controlPoints.end(), frequency,
+			[](const ControlPoint& point, float value) { return point.frequencyHz < value; });
+		const float lowerFrequency = upper == m_controlPoints.begin() ? m_minFrequency : std::prev(upper)->frequencyHz;
+		const float lowerGainDb = upper == m_controlPoints.begin() ? 0.0f : std::prev(upper)->gainDb;
+		const float upperFrequency = upper == m_controlPoints.end() ? m_maxFrequency : upper->frequencyHz;
+		const float upperGainDb = upper == m_controlPoints.end() ? 0.0f : upper->gainDb;
+		if (upperFrequency <= lowerFrequency)
+			return upperGainDb;
+		const float fraction = (std::log(frequency) - std::log(lowerFrequency))
+			/ (std::log(upperFrequency) - std::log(lowerFrequency));
+		return juce::jmap(fraction, lowerGainDb, upperGainDb);
+	}
+
+	float getFilterGainDb(float frequency) const
+	{
+		float gainDb = 0.0f;
+		if (m_filterSettings.highPassSlopeDbPerOctave > 0)
+		{
+			const double ratio = static_cast<double>(m_filterSettings.highPassFrequencyHz) / frequency;
+			const double order = m_filterSettings.highPassSlopeDbPerOctave / 6.0;
+			gainDb -= static_cast<float>(10.0 * std::log10(1.0 + std::pow(ratio, 2.0 * order)));
+		}
+		if (m_filterSettings.lowPassSlopeDbPerOctave > 0)
+		{
+			const double ratio = static_cast<double>(frequency) / m_filterSettings.lowPassFrequencyHz;
+			const double order = m_filterSettings.lowPassSlopeDbPerOctave / 6.0;
+			gainDb -= static_cast<float>(10.0 * std::log10(1.0 + std::pow(ratio, 2.0 * order)));
+		}
+		return gainDb;
+	}
+
+	void drawFilterHandle(juce::Graphics& graphics, juce::Rectangle<float> area, bool highPass)
+	{
+		const int slope = highPass ? m_filterSettings.highPassSlopeDbPerOctave : m_filterSettings.lowPassSlopeDbPerOctave;
+		if (slope == 0)
+			return;
+		const float frequency = highPass ? m_filterSettings.highPassFrequencyHz : m_filterSettings.lowPassFrequencyHz;
+		const float gainDb = getManualGainDb(frequency) + getFilterGainDb(frequency);
+		if (!isDbInRange(gainDb))
+			return;
+		const float x = mapFrequencyToX(frequency, area);
+		const float y = mapDbToY(gainDb, area);
+		const float radius = 6.0f;
+		const juce::Rectangle<float> marker(x - radius, y - radius, radius * 2.0f, radius * 2.0f);
+		graphics.setColour(juce::Colours::black);
+		graphics.fillEllipse(marker);
+		graphics.setColour(juce::Colours::orange);
+		graphics.drawEllipse(marker, 2.0f);
+		graphics.setFont(10.0f);
+		graphics.drawText(juce::String(slope) + " dB/oct", juce::Rectangle<float>(x + 7.0f, y - 10.0f, 60.0f, 16.0f),
+			juce::Justification::centredLeft);
+	}
+
 	void clearSelection()
 	{
 		m_selectedPoints.assign(m_controlPoints.size(), false);
@@ -368,10 +551,14 @@ private:
 		return area.getX() + normalizedX * area.getWidth();
 	}
 
+	bool isDbInRange(float gainDb) const
+	{
+		return std::isfinite(gainDb) && gainDb >= m_minMagnitudeDb && gainDb <= m_maxMagnitudeDb;
+	}
+
 	float mapDbToY(float gainDb, juce::Rectangle<float> area) const
 	{
-		const float normalizedY = juce::jmap(juce::jlimit(m_minMagnitudeDb, m_maxMagnitudeDb, gainDb),
-			m_minMagnitudeDb, m_maxMagnitudeDb, 0.0f, 1.0f);
+		const float normalizedY = juce::jmap(gainDb, m_minMagnitudeDb, m_maxMagnitudeDb, 0.0f, 1.0f);
 		return area.getBottom() - normalizedY * area.getHeight();
 	}
 
@@ -384,8 +571,15 @@ private:
 		for (size_t index = 0; index < m_controlPoints.size(); ++index)
 		{
 			const auto& point = m_controlPoints[index];
-			const float dx = position.x - mapFrequencyToX(point.frequencyHz, area);
-			const float dy = position.y - mapDbToY(point.gainDb, area);
+			const bool isActiveHighPass = index == 0 && m_filterSettings.highPassSlopeDbPerOctave > 0;
+			const bool isActiveLowPass = index + 1 == m_controlPoints.size() && m_filterSettings.lowPassSlopeDbPerOctave > 0;
+			const float frequency = isActiveHighPass ? m_filterSettings.highPassFrequencyHz
+				: (isActiveLowPass ? m_filterSettings.lowPassFrequencyHz : point.frequencyHz);
+			const float gainDb = getManualGainDb(frequency) + getFilterGainDb(frequency);
+			if (!isDbInRange(gainDb))
+				continue;
+			const float dx = position.x - mapFrequencyToX(frequency, area);
+			const float dy = position.y - mapDbToY(gainDb, area);
 			const float distanceSquared = dx * dx + dy * dy;
 			if (distanceSquared <= nearestDistanceSquared)
 			{
@@ -409,6 +603,7 @@ private:
 	}
 
 	std::vector<ControlPoint> m_controlPoints;
+	FilterSettings m_filterSettings;
 	std::vector<bool> m_selectedPoints;
 	std::vector<ControlPoint> m_dragStartPoints;
 	juce::Point<float> m_mouseDownPosition;

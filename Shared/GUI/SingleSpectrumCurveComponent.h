@@ -41,14 +41,9 @@ protected:
 		}
 		
 		juce::Path path;
-		path.startNewSubPath(mapX(m_firstBin, area), mapY(m_spectrum[m_firstBin], area));
-
-		for (int i = m_firstBin + 1; i < m_lastBin; ++i)
-		{
-			const float x = mapX(i, area);
-			const float y = mapY(m_spectrum[i], area);
-			path.lineTo(x, y);
-		}
+		bool previousPointInRange = false;
+		for (int i = m_firstBin; i < m_lastBin; ++i)
+			appendSpectrumPoint(path, mapX(i, area), m_spectrum[i], area, previousPointInRange);
 
 		g.setColour(juce::Colours::red);
 		g.strokePath(path, juce::PathStrokeType(1.0f));

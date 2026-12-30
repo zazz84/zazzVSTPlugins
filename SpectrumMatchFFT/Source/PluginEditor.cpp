@@ -546,8 +546,12 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
 		m_instanceEditors.push_back(std::move(instanceEditor));
 	}
 	std::vector<SpectrumMatchFFTAudioProcessor::ManualSpectrumPoint> manualPoints;
-	if (processor.copyManualSpectrumPoints(manualPoints))
+	ManualSpectrumFilterSettings manualFilterSettings;
+	if (processor.copyManualSpectrumPoints(manualPoints, manualFilterSettings))
 	{
+		m_manualSpectrumComponent.setFilterSettings({ manualFilterSettings.highPassFrequencyHz,
+			manualFilterSettings.highPassSlopeDbPerOctave, manualFilterSettings.lowPassFrequencyHz,
+			manualFilterSettings.lowPassSlopeDbPerOctave });
 		std::vector<ManualSpectrumCurveComponent::ControlPoint> controlPoints;
 		controlPoints.reserve(manualPoints.size());
 		for (const auto& point : manualPoints)
@@ -555,7 +559,11 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
 		m_manualSpectrumComponent.setControlPoints(controlPoints);
 	}
 	std::vector<SharedEQCurvePoint> sharedEQPoints;
-	processor.copySharedEQCurvePoints(sharedEQPoints);
+	ManualSpectrumFilterSettings sharedFilterSettings;
+	processor.copySharedEQCurvePoints(sharedEQPoints, sharedFilterSettings);
+	m_sharedEQCurveComponent.setFilterSettings({ sharedFilterSettings.highPassFrequencyHz,
+		sharedFilterSettings.highPassSlopeDbPerOctave, sharedFilterSettings.lowPassFrequencyHz,
+		sharedFilterSettings.lowPassSlopeDbPerOctave });
 	if (!sharedEQPoints.empty())
 	{
 		std::vector<ManualSpectrumCurveComponent::ControlPoint> controlPoints;
@@ -596,13 +604,17 @@ void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 	if (manualSpectrumRevision != m_manualSpectrumRevision)
 	{
 		std::vector<SpectrumMatchFFTAudioProcessor::ManualSpectrumPoint> manualPoints;
-		if (m_audioProcessor.copyManualSpectrumPoints(manualPoints))
+		ManualSpectrumFilterSettings manualFilterSettings;
+		if (m_audioProcessor.copyManualSpectrumPoints(manualPoints, manualFilterSettings))
 		{
 			std::vector<ManualSpectrumCurveComponent::ControlPoint> controlPoints;
 			controlPoints.reserve(manualPoints.size());
 			for (const auto& point : manualPoints)
 				controlPoints.push_back({ point.frequencyHz, point.gainDb });
 			m_manualSpectrumComponent.setControlPoints(controlPoints);
+			m_manualSpectrumComponent.setFilterSettings({ manualFilterSettings.highPassFrequencyHz,
+				manualFilterSettings.highPassSlopeDbPerOctave, manualFilterSettings.lowPassFrequencyHz,
+				manualFilterSettings.lowPassSlopeDbPerOctave });
 			m_manualSpectrumRevision = manualSpectrumRevision;
 		}
 	}
@@ -613,7 +625,11 @@ void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 		manualPoints.reserve(controlPoints.size());
 		for (const auto& point : controlPoints)
 			manualPoints.push_back({ point.frequencyHz, point.gainDb });
-		if (!m_audioProcessor.setManualSpectrumPoints(manualPoints))
+		const auto componentFilterSettings = m_manualSpectrumComponent.getFilterSettings();
+		const ManualSpectrumFilterSettings filterSettings{ componentFilterSettings.highPassFrequencyHz,
+			componentFilterSettings.highPassSlopeDbPerOctave, componentFilterSettings.lowPassFrequencyHz,
+			componentFilterSettings.lowPassSlopeDbPerOctave };
+		if (!m_audioProcessor.setManualSpectrumPoints(manualPoints, filterSettings))
 		{
 			jassertfalse;
 			return;
@@ -625,14 +641,18 @@ void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 	if (sharedEQCurveRevision != m_sharedEQCurveRevision)
 	{
 		std::vector<SharedEQCurvePoint> sharedEQPoints;
-		if (m_audioProcessor.copySharedEQCurvePoints(sharedEQPoints))
+		ManualSpectrumFilterSettings sharedFilterSettings;
+		if (m_audioProcessor.copySharedEQCurvePoints(sharedEQPoints, sharedFilterSettings))
 		{
 			std::vector<ManualSpectrumCurveComponent::ControlPoint> controlPoints;
 			controlPoints.reserve(sharedEQPoints.size());
 			for (const auto& point : sharedEQPoints)
 				controlPoints.push_back({ point.frequencyHz, point.gainDb });
 			m_sharedEQCurveComponent.setControlPoints(controlPoints);
-			m_audioProcessor.setSharedEQCurvePoints(sharedEQPoints);
+			m_sharedEQCurveComponent.setFilterSettings({ sharedFilterSettings.highPassFrequencyHz,
+				sharedFilterSettings.highPassSlopeDbPerOctave, sharedFilterSettings.lowPassFrequencyHz,
+				sharedFilterSettings.lowPassSlopeDbPerOctave });
+			m_audioProcessor.setSharedEQCurvePoints(sharedEQPoints, sharedFilterSettings);
 			m_sharedEQCurveRevision = sharedEQCurveRevision;
 		}
 	}
@@ -643,7 +663,11 @@ void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 		sharedEQPoints.reserve(controlPoints.size());
 		for (const auto& point : controlPoints)
 			sharedEQPoints.push_back({ point.frequencyHz, point.gainDb });
-		if (!m_audioProcessor.setSharedEQCurvePoints(sharedEQPoints))
+		const auto componentFilterSettings = m_sharedEQCurveComponent.getFilterSettings();
+		const ManualSpectrumFilterSettings filterSettings{ componentFilterSettings.highPassFrequencyHz,
+			componentFilterSettings.highPassSlopeDbPerOctave, componentFilterSettings.lowPassFrequencyHz,
+			componentFilterSettings.lowPassSlopeDbPerOctave };
+		if (!m_audioProcessor.setSharedEQCurvePoints(sharedEQPoints, filterSettings))
 		{
 			jassertfalse;
 			return;

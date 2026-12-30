@@ -31,15 +31,9 @@ protected:
 		if (!m_spectrum[0].empty())
 		{			
 			juce::Path path1;
-			path1.startNewSubPath(mapX(m_firstBin, area), mapY(m_spectrum[0][m_firstBin], area));
-
-			for (int i = m_firstBin + 1; i < m_lastBin; i++)
-			{
-				const float x = mapX(i, area);
-				const float y = mapY(m_spectrum[0][i], area);
-
-				path1.lineTo(x, y);
-			}
+			bool previousPointInRange = false;
+			for (int i = m_firstBin; i < m_lastBin; i++)
+				appendSpectrumPoint(path1, mapX(i, area), m_spectrum[0][i], area, previousPointInRange);
 
 			g.setColour(juce::Colours::yellow);
 			g.strokePath(path1, juce::PathStrokeType(1.0f));
@@ -49,15 +43,9 @@ protected:
 		if (!m_spectrum[1].empty())
 		{
 			juce::Path path2;
-			path2.startNewSubPath(mapX(m_firstBin, area), mapY(m_spectrum[1][m_firstBin], area));
-
-			for (int i = m_firstBin + 1; i < m_lastBin; i++)
-			{
-				const float x = mapX(i, area);
-				const float y = mapY(m_spectrum[1][i], area);
-
-				path2.lineTo(x, y);
-			}
+			bool previousPointInRange = false;
+			for (int i = m_firstBin; i < m_lastBin; i++)
+				appendSpectrumPoint(path2, mapX(i, area), m_spectrum[1][i], area, previousPointInRange);
 
 			g.setColour(juce::Colours::white);
 			g.strokePath(path2, juce::PathStrokeType(1.0f));
@@ -104,15 +92,9 @@ protected:
 		if (!m_spectrum[0].empty())
 		{
 			juce::Path path1;
-			path1.startNewSubPath(mapX(m_firstBin, area), mapY(m_spectrum[0][m_firstBin], area));
-
-			for (int i = m_firstBin + 1; i < m_lastBin; i++)
-			{
-				const float x = mapX(i, area);
-				const float y = mapY(m_spectrum[0][i], area);
-
-				path1.lineTo(x, y);
-			}
+			bool previousPointInRange = false;
+			for (int i = m_firstBin; i < m_lastBin; i++)
+				appendSpectrumPoint(path1, mapX(i, area), m_spectrum[0][i], area, previousPointInRange);
 
 			g.setColour(juce::Colours::yellow);
 			g.strokePath(path1, juce::PathStrokeType(1.0f));
@@ -122,15 +104,9 @@ protected:
 		if (!m_spectrum[1].empty())
 		{
 			juce::Path path2;
-			path2.startNewSubPath(mapX(m_firstBin, area), mapY(m_spectrum[1][m_firstBin], area));
-
-			for (int i = m_firstBin + 1; i < m_lastBin; i++)
-			{
-				const float x = mapX(i, area);
-				const float y = mapY(m_spectrum[1][i], area);
-
-				path2.lineTo(x, y);
-			}
+			bool previousPointInRange = false;
+			for (int i = m_firstBin; i < m_lastBin; i++)
+				appendSpectrumPoint(path2, mapX(i, area), m_spectrum[1][i], area, previousPointInRange);
 
 			g.setColour(juce::Colours::orange);
 			g.strokePath(path2, juce::PathStrokeType(1.0f));
@@ -140,15 +116,9 @@ protected:
 		if (!m_spectrum[2].empty())
 		{
 			juce::Path path3;
-			path3.startNewSubPath(mapX(m_firstBin, area), mapY(m_spectrum[2][m_firstBin], area));
-
-			for (int i = m_firstBin + 1; i < m_lastBin; i++)
-			{
-				const float x = mapX(i, area);
-				const float y = mapY(m_spectrum[2][i], area);
-
-				path3.lineTo(x, y);
-			}
+			bool previousPointInRange = false;
+			for (int i = m_firstBin; i < m_lastBin; i++)
+				appendSpectrumPoint(path3, mapX(i, area), m_spectrum[2][i], area, previousPointInRange);
 
 			g.setColour(juce::Colours::white);
 			g.strokePath(path3, juce::PathStrokeType(1.0f));

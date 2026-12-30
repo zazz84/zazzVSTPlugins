@@ -90,15 +90,33 @@ protected:
 	}
 	float mapY(float gain, const juce::Rectangle<float>& area) const
 	{
-		float db = juce::Decibels::gainToDecibels(gain);
-		db = juce::jlimit(m_minMagnitudeDb, m_maxMagnitudeDb, db);
-
-		const float norm =
-			juce::jmap(db,
-				m_minMagnitudeDb, m_maxMagnitudeDb,
-				0.0f, 1.0f);
-
+		return mapDbToY(juce::Decibels::gainToDecibels(gain), area);
+	}
+	float mapDbToY(float db, const juce::Rectangle<float>& area) const
+	{
+		const float norm = juce::jmap(db, m_minMagnitudeDb, m_maxMagnitudeDb, 0.0f, 1.0f);
 		return area.getBottom() - norm * area.getHeight();
+	}
+	bool isMagnitudeInRange(float gain) const
+	{
+		const float db = juce::Decibels::gainToDecibels(gain);
+		return std::isfinite(db) && db >= m_minMagnitudeDb && db <= m_maxMagnitudeDb;
+	}
+	void appendSpectrumPoint(juce::Path& path, float x, float gain,
+		const juce::Rectangle<float>& area, bool& previousPointInRange) const
+	{
+		if (!isMagnitudeInRange(gain))
+		{
+			previousPointInRange = false;
+			return;
+		}
+
+		const float y = mapY(gain, area);
+		if (previousPointInRange)
+			path.lineTo(x, y);
+		else
+			path.startNewSubPath(x, y);
+		previousPointInRange = true;
 	}
 	juce::Rectangle<float> getPlotArea() const
 	{

@@ -25,10 +25,15 @@
 const juce::Identifier SpectrumMatchFFTAudioProcessor::manualSpectrumStateID("ManualSpectrum");
 const juce::Identifier SpectrumMatchFFTAudioProcessor::sharedEQCurveStateID("SharedEQCurve");
 
-bool SharedEQCurveResource::setPoints(const std::vector<SharedEQCurvePoint>& points)
+bool SharedEQCurveResource::setPoints(const std::vector<SharedEQCurvePoint>& points,
+	const ManualSpectrumFilterSettings& filterSettings)
 {
 	const juce::ScopedLock lock(m_pointsLock);
-	bool unchanged = m_points.size() == points.size();
+	bool unchanged = m_points.size() == points.size()
+		&& m_filterSettings.highPassFrequencyHz == filterSettings.highPassFrequencyHz
+		&& m_filterSettings.highPassSlopeDbPerOctave == filterSettings.highPassSlopeDbPerOctave
+		&& m_filterSettings.lowPassFrequencyHz == filterSettings.lowPassFrequencyHz
+		&& m_filterSettings.lowPassSlopeDbPerOctave == filterSettings.lowPassSlopeDbPerOctave;
 	for (size_t index = 0; unchanged && index < points.size(); ++index)
 		unchanged = m_points[index].frequencyHz == points[index].frequencyHz
 			&& m_points[index].gainDb == points[index].gainDb;
@@ -36,8 +41,10 @@ bool SharedEQCurveResource::setPoints(const std::vector<SharedEQCurvePoint>& poi
 		return false;
 
 	m_points = points;
+	m_filterSettings = filterSettings;
 	m_sequence.fetch_add(1, std::memory_order_acq_rel);
-	m_active.store(!points.empty(), std::memory_order_relaxed);
+	m_active.store(!points.empty() || filterSettings.highPassSlopeDbPerOctave > 0
+		|| filterSettings.lowPassSlopeDbPerOctave > 0, std::memory_order_relaxed);
 	constexpr float minimumFrequency = 20.0f;
 	constexpr float maximumFrequency = 20000.0f;
 	const float logFrequencyRange = std::log(maximumFrequency / minimumFrequency);
@@ -70,20 +77,24 @@ bool SharedEQCurveResource::setPoints(const std::vector<SharedEQCurvePoint>& poi
 	return true;
 }
 
-bool SharedEQCurveResource::copyPoints(std::vector<SharedEQCurvePoint>& points) const
+bool SharedEQCurveResource::copyPoints(std::vector<SharedEQCurvePoint>& points,
+	ManualSpectrumFilterSettings& filterSettings) const
 {
 	const juce::ScopedLock lock(m_pointsLock);
 	points = m_points;
+	filterSettings = m_filterSettings;
 	return true;
 }
 
-bool SharedEQCurveResource::copyCurve(std::array<float, curveSampleCount>& curveDb, bool& active) const
+bool SharedEQCurveResource::copyCurve(std::array<float, curveSampleCount>& curveDb, bool& active,
+	ManualSpectrumFilterSettings& filterSettings) const
 {
 	const auto sequence = m_sequence.load(std::memory_order_acquire);
 	if ((sequence & 1u) != 0)
 		return false;
 
 	active = m_active.load(std::memory_order_relaxed);
+	filterSettings = m_filterSettings;
 	for (size_t sample = 0; sample < curveSampleCount; ++sample)
 		curveDb[sample] = m_curveDb[sample].load(std::memory_order_relaxed);
 	return sequence == m_sequence.load(std::memory_order_acquire);
@@ -213,11 +224,13 @@ void SpectrumMatchFFTAudioProcessor::prepareToPlay (double sampleRate, int sampl
 	m_sharedEQRuntimeNeedsUpdate = true;
 
 	std::vector<ManualSpectrumPoint> manualPoints;
-	if (copyManualSpectrumPoints(manualPoints))
-		setManualSpectrumPoints(manualPoints, true);
+	ManualSpectrumFilterSettings manualFilterSettings;
+	if (copyManualSpectrumPoints(manualPoints, manualFilterSettings))
+		setManualSpectrumPoints(manualPoints, manualFilterSettings, true);
 	std::vector<SharedEQCurvePoint> sharedEQPoints;
-	if (copySharedEQCurvePointsFromState(sharedEQPoints))
-		setSharedEQCurvePoints(sharedEQPoints);
+	ManualSpectrumFilterSettings sharedFilterSettings;
+	if (copySharedEQCurvePointsFromState(sharedEQPoints, sharedFilterSettings))
+		setSharedEQCurvePoints(sharedEQPoints, sharedFilterSettings);
 
 	for (size_t instanceIndex = 0; instanceIndex < m_spectrumMatchFFT.size(); ++instanceIndex)
 	{
@@ -313,7 +326,8 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 	{
 		std::array<float, SharedEQCurveResource::curveSampleCount> sharedCurveDb{};
 		bool sharedCurveActive = false;
-		if (m_sharedEQCurve->copyCurve(sharedCurveDb, sharedCurveActive)
+		ManualSpectrumFilterSettings sharedFilterSettings;
+		if (m_sharedEQCurve->copyCurve(sharedCurveDb, sharedCurveActive, sharedFilterSettings)
 			&& sharedEQRevision == m_sharedEQCurve->getRevision())
 		{
 			std::fill(m_sharedEQRuntime.begin(), m_sharedEQRuntime.end(), 1.0f);
@@ -323,18 +337,36 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 				constexpr float maximumFrequency = 20000.0f;
 				const float logFrequencyRange = std::log(maximumFrequency / minimumFrequency);
 				const double sampleRate = getSampleRate() > 0.0 ? getSampleRate() : 48000.0;
-				for (size_t bin = 1; bin < m_sharedEQRuntime.size(); ++bin)
+				for (size_t bin = 0; bin < m_sharedEQRuntime.size(); ++bin)
 				{
 					const float frequency = static_cast<float>(bin * sampleRate / zazzDSP::SpectrumMatchFFT::defaultFFTSize);
-					if (frequency <= minimumFrequency || frequency >= maximumFrequency)
-						continue;
-
-					const float samplePosition = std::log(frequency / minimumFrequency) / logFrequencyRange
-						* static_cast<float>(SharedEQCurveResource::curveSampleCount - 1);
-					const auto lowerSample = static_cast<size_t>(samplePosition);
-					const auto upperSample = std::min(lowerSample + 1, SharedEQCurveResource::curveSampleCount - 1);
-					const float fraction = samplePosition - static_cast<float>(lowerSample);
-					const float gainDb = juce::jmap(fraction, sharedCurveDb[lowerSample], sharedCurveDb[upperSample]);
+					float gainDb = 0.0f;
+					if (frequency > minimumFrequency && frequency < maximumFrequency)
+					{
+						const float samplePosition = std::log(frequency / minimumFrequency) / logFrequencyRange
+							* static_cast<float>(SharedEQCurveResource::curveSampleCount - 1);
+						const auto lowerSample = static_cast<size_t>(samplePosition);
+						const auto upperSample = std::min(lowerSample + 1, SharedEQCurveResource::curveSampleCount - 1);
+						const float fraction = samplePosition - static_cast<float>(lowerSample);
+						gainDb = juce::jmap(fraction, sharedCurveDb[lowerSample], sharedCurveDb[upperSample]);
+					}
+					if (sharedFilterSettings.highPassSlopeDbPerOctave > 0)
+					{
+						if (frequency <= 0.0f)
+							gainDb = -1000.0f;
+						else
+					{
+						const double ratio = static_cast<double>(sharedFilterSettings.highPassFrequencyHz) / frequency;
+						const double order = sharedFilterSettings.highPassSlopeDbPerOctave / 6.0;
+						gainDb -= static_cast<float>(10.0 * std::log10(1.0 + std::pow(ratio, 2.0 * order)));
+					}
+					}
+					if (sharedFilterSettings.lowPassSlopeDbPerOctave > 0)
+					{
+						const double ratio = static_cast<double>(frequency) / sharedFilterSettings.lowPassFrequencyHz;
+						const double order = sharedFilterSettings.lowPassSlopeDbPerOctave / 6.0;
+						gainDb -= static_cast<float>(10.0 * std::log10(1.0 + std::pow(ratio, 2.0 * order)));
+					}
 					m_sharedEQRuntime[bin] = juce::Decibels::decibelsToGain(gainDb);
 				}
 			}
@@ -390,12 +422,21 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 	}
 }
 
-bool SpectrumMatchFFTAudioProcessor::setManualSpectrumPoints(const std::vector<ManualSpectrumPoint>& points, bool forceUpdate)
+bool SpectrumMatchFFTAudioProcessor::setManualSpectrumPoints(const std::vector<ManualSpectrumPoint>& points,
+	const ManualSpectrumFilterSettings& filterSettings, bool forceUpdate)
 {
 	constexpr float minimumFrequency = 20.0f;
 	constexpr float maximumFrequency = 20000.0f;
 	constexpr float minimumGainDb = -24.0f;
 	constexpr float maximumGainDb = 24.0f;
+	const auto validSlope = [](int slope)
+		{ return slope == 0 || slope == 6 || slope == 12 || slope == 24 || slope == 48; };
+	if (!std::isfinite(filterSettings.highPassFrequencyHz) || !std::isfinite(filterSettings.lowPassFrequencyHz)
+		|| filterSettings.highPassFrequencyHz < minimumFrequency || filterSettings.highPassFrequencyHz > maximumFrequency
+		|| filterSettings.lowPassFrequencyHz < minimumFrequency || filterSettings.lowPassFrequencyHz > maximumFrequency
+		|| filterSettings.highPassFrequencyHz > filterSettings.lowPassFrequencyHz
+		|| !validSlope(filterSettings.highPassSlopeDbPerOctave) || !validSlope(filterSettings.lowPassSlopeDbPerOctave))
+		return false;
 
 	float previousFrequency = 0.0f;
 	for (const auto& point : points)
@@ -409,7 +450,11 @@ bool SpectrumMatchFFTAudioProcessor::setManualSpectrumPoints(const std::vector<M
 	}
 
 	auto stateNode = apvts.state.getChildWithName(manualSpectrumStateID);
-	bool unchanged = stateNode.isValid() && stateNode.getNumChildren() == static_cast<int>(points.size());
+	bool unchanged = stateNode.isValid() && stateNode.getNumChildren() == static_cast<int>(points.size())
+		&& static_cast<float>(stateNode.getProperty("highPassFrequencyHz", minimumFrequency)) == filterSettings.highPassFrequencyHz
+		&& static_cast<int>(stateNode.getProperty("highPassSlopeDbPerOctave", 0)) == filterSettings.highPassSlopeDbPerOctave
+		&& static_cast<float>(stateNode.getProperty("lowPassFrequencyHz", maximumFrequency)) == filterSettings.lowPassFrequencyHz
+		&& static_cast<int>(stateNode.getProperty("lowPassSlopeDbPerOctave", 0)) == filterSettings.lowPassSlopeDbPerOctave;
 	if (unchanged)
 	{
 		for (int index = 0; index < stateNode.getNumChildren(); ++index)
@@ -427,6 +472,10 @@ bool SpectrumMatchFFTAudioProcessor::setManualSpectrumPoints(const std::vector<M
 	if (!unchanged)
 	{
 		juce::ValueTree newStateNode(manualSpectrumStateID);
+		newStateNode.setProperty("highPassFrequencyHz", filterSettings.highPassFrequencyHz, nullptr);
+		newStateNode.setProperty("highPassSlopeDbPerOctave", filterSettings.highPassSlopeDbPerOctave, nullptr);
+		newStateNode.setProperty("lowPassFrequencyHz", filterSettings.lowPassFrequencyHz, nullptr);
+		newStateNode.setProperty("lowPassSlopeDbPerOctave", filterSettings.lowPassSlopeDbPerOctave, nullptr);
 		for (const auto& point : points)
 		{
 			juce::ValueTree pointNode("Point");
@@ -448,38 +497,82 @@ bool SpectrumMatchFFTAudioProcessor::setManualSpectrumPoints(const std::vector<M
 	const double sampleRate = getSampleRate() > 0.0 ? getSampleRate() : 48000.0;
 	const float binFrequency = static_cast<float>(sampleRate / zazzDSP::SpectrumMatchFFT::defaultFFTSize);
 	std::vector<float> spectrum(spectrumBinCount, 1.0f);
-	for (size_t bin = 1; bin < spectrum.size(); ++bin)
+	for (size_t bin = 0; bin < spectrum.size(); ++bin)
 	{
 		const float frequency = static_cast<float>(bin) * binFrequency;
-		if (frequency <= minimumFrequency || frequency >= maximumFrequency)
-			continue;
-
-		const auto upper = std::lower_bound(points.begin(), points.end(), frequency,
-			[](const ManualSpectrumPoint& point, float value) { return point.frequencyHz < value; });
-		const float lowerFrequency = upper == points.begin() ? minimumFrequency : std::prev(upper)->frequencyHz;
-		const float lowerGainDb = upper == points.begin() ? 0.0f : std::prev(upper)->gainDb;
-		const float upperFrequency = upper == points.end() ? maximumFrequency : upper->frequencyHz;
-		const float upperGainDb = upper == points.end() ? 0.0f : upper->gainDb;
-		const float fraction = (std::log(frequency) - std::log(lowerFrequency))
-			/ (std::log(upperFrequency) - std::log(lowerFrequency));
-		spectrum[bin] = juce::Decibels::decibelsToGain(juce::jmap(fraction, lowerGainDb, upperGainDb));
+		float gainDb = 0.0f;
+		if (!points.empty() && frequency > minimumFrequency && frequency < maximumFrequency)
+		{
+			const auto upper = std::lower_bound(points.begin(), points.end(), frequency,
+				[](const ManualSpectrumPoint& point, float value) { return point.frequencyHz < value; });
+			const float lowerFrequency = upper == points.begin() ? minimumFrequency : std::prev(upper)->frequencyHz;
+			const float lowerGainDb = upper == points.begin() ? 0.0f : std::prev(upper)->gainDb;
+			const float upperFrequency = upper == points.end() ? maximumFrequency : upper->frequencyHz;
+			const float upperGainDb = upper == points.end() ? 0.0f : upper->gainDb;
+			const float fraction = (std::log(frequency) - std::log(lowerFrequency))
+				/ (std::log(upperFrequency) - std::log(lowerFrequency));
+			gainDb = juce::jmap(fraction, lowerGainDb, upperGainDb);
+		}
+		if (filterSettings.highPassSlopeDbPerOctave > 0)
+		{
+			if (frequency <= 0.0f)
+				gainDb = -1000.0f;
+			else
+			{
+				const double ratio = static_cast<double>(filterSettings.highPassFrequencyHz) / frequency;
+				const double order = filterSettings.highPassSlopeDbPerOctave / 6.0;
+				gainDb -= static_cast<float>(10.0 * std::log10(1.0 + std::pow(ratio, 2.0 * order)));
+			}
+		}
+		if (filterSettings.lowPassSlopeDbPerOctave > 0)
+		{
+			const double ratio = static_cast<double>(frequency) / filterSettings.lowPassFrequencyHz;
+			const double order = filterSettings.lowPassSlopeDbPerOctave / 6.0;
+			gainDb -= static_cast<float>(10.0 * std::log10(1.0 + std::pow(ratio, 2.0 * order)));
+		}
+		spectrum[bin] = juce::Decibels::decibelsToGain(gainDb);
 	}
 
 	m_manualSpectrumSnapshotSequence.fetch_add(1, std::memory_order_acq_rel);
 	for (size_t bin = 0; bin < spectrum.size(); ++bin)
 		m_manualSpectrumSnapshot[bin].store(spectrum[bin], std::memory_order_relaxed);
-	m_manualSpectrumSnapshotSize.store(points.empty() ? 0 : spectrum.size(), std::memory_order_relaxed);
+	const bool hasManualCurveOrFilter = !points.empty()
+		|| filterSettings.highPassSlopeDbPerOctave > 0 || filterSettings.lowPassSlopeDbPerOctave > 0;
+	m_manualSpectrumSnapshotSize.store(hasManualCurveOrFilter ? spectrum.size() : 0, std::memory_order_relaxed);
 	m_manualSpectrumSnapshotSequence.fetch_add(1, std::memory_order_release);
 	m_manualSpectrumRevision.fetch_add(1, std::memory_order_release);
 	return true;
 }
 
-bool SpectrumMatchFFTAudioProcessor::copyManualSpectrumPoints(std::vector<ManualSpectrumPoint>& points) const
+bool SpectrumMatchFFTAudioProcessor::copyManualSpectrumPoints(std::vector<ManualSpectrumPoint>& points,
+	ManualSpectrumFilterSettings& filterSettings) const
 {
 	points.clear();
+	filterSettings = {};
 	const auto stateNode = apvts.state.getChildWithName(manualSpectrumStateID);
 	if (!stateNode.isValid())
 		return true;
+
+	filterSettings.highPassFrequencyHz = static_cast<float>(stateNode.getProperty("highPassFrequencyHz", 20.0f));
+	filterSettings.highPassSlopeDbPerOctave = static_cast<int>(stateNode.getProperty("highPassSlopeDbPerOctave", 0));
+	filterSettings.lowPassFrequencyHz = static_cast<float>(stateNode.getProperty("lowPassFrequencyHz", 20000.0f));
+	filterSettings.lowPassSlopeDbPerOctave = static_cast<int>(stateNode.getProperty("lowPassSlopeDbPerOctave", 0));
+	const auto validSlope = [](int slope)
+		{ return slope == 0 || slope == 6 || slope == 12 || slope == 24 || slope == 48; };
+	if (!std::isfinite(filterSettings.highPassFrequencyHz) || filterSettings.highPassFrequencyHz < 20.0f
+		|| filterSettings.highPassFrequencyHz > 20000.0f || !validSlope(filterSettings.highPassSlopeDbPerOctave))
+	{
+		filterSettings.highPassFrequencyHz = 20.0f;
+		filterSettings.highPassSlopeDbPerOctave = 0;
+	}
+	if (!std::isfinite(filterSettings.lowPassFrequencyHz) || filterSettings.lowPassFrequencyHz < 20.0f
+		|| filterSettings.lowPassFrequencyHz > 20000.0f || !validSlope(filterSettings.lowPassSlopeDbPerOctave))
+	{
+		filterSettings.lowPassFrequencyHz = 20000.0f;
+		filterSettings.lowPassSlopeDbPerOctave = 0;
+	}
+	if (filterSettings.highPassFrequencyHz > filterSettings.lowPassFrequencyHz)
+		filterSettings.highPassFrequencyHz = filterSettings.lowPassFrequencyHz;
 
 	constexpr float minimumFrequency = 20.0f;
 	constexpr float maximumFrequency = 20000.0f;
@@ -506,9 +599,10 @@ bool SpectrumMatchFFTAudioProcessor::copyManualSpectrumPoints(std::vector<Manual
 	return true;
 }
 
-bool SpectrumMatchFFTAudioProcessor::copySharedEQCurvePoints(std::vector<SharedEQCurvePoint>& points) const
+bool SpectrumMatchFFTAudioProcessor::copySharedEQCurvePoints(std::vector<SharedEQCurvePoint>& points,
+	ManualSpectrumFilterSettings& filterSettings) const
 {
-	return m_sharedEQCurve->copyPoints(points);
+	return m_sharedEQCurve->copyPoints(points, filterSettings);
 }
 
 unsigned int SpectrumMatchFFTAudioProcessor::getSharedEQCurveRevision() const noexcept
@@ -516,12 +610,35 @@ unsigned int SpectrumMatchFFTAudioProcessor::getSharedEQCurveRevision() const no
 	return m_sharedEQCurve->getRevision();
 }
 
-bool SpectrumMatchFFTAudioProcessor::copySharedEQCurvePointsFromState(std::vector<SharedEQCurvePoint>& points) const
+bool SpectrumMatchFFTAudioProcessor::copySharedEQCurvePointsFromState(std::vector<SharedEQCurvePoint>& points,
+	ManualSpectrumFilterSettings& filterSettings) const
 {
 	points.clear();
+	filterSettings = {};
 	const auto stateNode = apvts.state.getChildWithName(sharedEQCurveStateID);
 	if (!stateNode.isValid())
 		return false;
+
+	filterSettings.highPassFrequencyHz = static_cast<float>(stateNode.getProperty("highPassFrequencyHz", 20.0f));
+	filterSettings.highPassSlopeDbPerOctave = static_cast<int>(stateNode.getProperty("highPassSlopeDbPerOctave", 0));
+	filterSettings.lowPassFrequencyHz = static_cast<float>(stateNode.getProperty("lowPassFrequencyHz", 20000.0f));
+	filterSettings.lowPassSlopeDbPerOctave = static_cast<int>(stateNode.getProperty("lowPassSlopeDbPerOctave", 0));
+	const auto validSlope = [](int slope)
+		{ return slope == 0 || slope == 6 || slope == 12 || slope == 24 || slope == 48; };
+	if (!std::isfinite(filterSettings.highPassFrequencyHz) || filterSettings.highPassFrequencyHz < 20.0f
+		|| filterSettings.highPassFrequencyHz > 20000.0f || !validSlope(filterSettings.highPassSlopeDbPerOctave))
+	{
+		filterSettings.highPassFrequencyHz = 20.0f;
+		filterSettings.highPassSlopeDbPerOctave = 0;
+	}
+	if (!std::isfinite(filterSettings.lowPassFrequencyHz) || filterSettings.lowPassFrequencyHz < 20.0f
+		|| filterSettings.lowPassFrequencyHz > 20000.0f || !validSlope(filterSettings.lowPassSlopeDbPerOctave))
+	{
+		filterSettings.lowPassFrequencyHz = 20000.0f;
+		filterSettings.lowPassSlopeDbPerOctave = 0;
+	}
+	if (filterSettings.highPassFrequencyHz > filterSettings.lowPassFrequencyHz)
+		filterSettings.highPassFrequencyHz = filterSettings.lowPassFrequencyHz;
 
 	constexpr float minimumFrequency = 20.0f;
 	constexpr float maximumFrequency = 20000.0f;
@@ -545,10 +662,15 @@ bool SpectrumMatchFFTAudioProcessor::copySharedEQCurvePointsFromState(std::vecto
 	return true;
 }
 
-void SpectrumMatchFFTAudioProcessor::storeSharedEQCurvePointsInState(const std::vector<SharedEQCurvePoint>& points)
+void SpectrumMatchFFTAudioProcessor::storeSharedEQCurvePointsInState(const std::vector<SharedEQCurvePoint>& points,
+	const ManualSpectrumFilterSettings& filterSettings)
 {
 	auto stateNode = apvts.state.getChildWithName(sharedEQCurveStateID);
-	bool unchanged = stateNode.isValid() && stateNode.getNumChildren() == static_cast<int>(points.size());
+	bool unchanged = stateNode.isValid() && stateNode.getNumChildren() == static_cast<int>(points.size())
+		&& static_cast<float>(stateNode.getProperty("highPassFrequencyHz", 20.0f)) == filterSettings.highPassFrequencyHz
+		&& static_cast<int>(stateNode.getProperty("highPassSlopeDbPerOctave", 0)) == filterSettings.highPassSlopeDbPerOctave
+		&& static_cast<float>(stateNode.getProperty("lowPassFrequencyHz", 20000.0f)) == filterSettings.lowPassFrequencyHz
+		&& static_cast<int>(stateNode.getProperty("lowPassSlopeDbPerOctave", 0)) == filterSettings.lowPassSlopeDbPerOctave;
 	if (unchanged)
 	{
 		for (int index = 0; index < stateNode.getNumChildren(); ++index)
@@ -567,6 +689,10 @@ void SpectrumMatchFFTAudioProcessor::storeSharedEQCurvePointsInState(const std::
 		return;
 
 	juce::ValueTree newStateNode(sharedEQCurveStateID);
+	newStateNode.setProperty("highPassFrequencyHz", filterSettings.highPassFrequencyHz, nullptr);
+	newStateNode.setProperty("highPassSlopeDbPerOctave", filterSettings.highPassSlopeDbPerOctave, nullptr);
+	newStateNode.setProperty("lowPassFrequencyHz", filterSettings.lowPassFrequencyHz, nullptr);
+	newStateNode.setProperty("lowPassSlopeDbPerOctave", filterSettings.lowPassSlopeDbPerOctave, nullptr);
 	for (const auto& point : points)
 	{
 		juce::ValueTree pointNode("Point");
@@ -580,12 +706,21 @@ void SpectrumMatchFFTAudioProcessor::storeSharedEQCurvePointsInState(const std::
 	apvts.state.addChild(newStateNode, existingIndex, nullptr);
 }
 
-bool SpectrumMatchFFTAudioProcessor::setSharedEQCurvePoints(const std::vector<SharedEQCurvePoint>& points)
+bool SpectrumMatchFFTAudioProcessor::setSharedEQCurvePoints(const std::vector<SharedEQCurvePoint>& points,
+	const ManualSpectrumFilterSettings& filterSettings)
 {
 	constexpr float minimumFrequency = 20.0f;
 	constexpr float maximumFrequency = 20000.0f;
 	constexpr float minimumGainDb = -24.0f;
 	constexpr float maximumGainDb = 24.0f;
+	const auto validSlope = [](int slope)
+		{ return slope == 0 || slope == 6 || slope == 12 || slope == 24 || slope == 48; };
+	if (!std::isfinite(filterSettings.highPassFrequencyHz) || !std::isfinite(filterSettings.lowPassFrequencyHz)
+		|| filterSettings.highPassFrequencyHz < minimumFrequency || filterSettings.highPassFrequencyHz > maximumFrequency
+		|| filterSettings.lowPassFrequencyHz < minimumFrequency || filterSettings.lowPassFrequencyHz > maximumFrequency
+		|| filterSettings.highPassFrequencyHz > filterSettings.lowPassFrequencyHz
+		|| !validSlope(filterSettings.highPassSlopeDbPerOctave) || !validSlope(filterSettings.lowPassSlopeDbPerOctave))
+		return false;
 	float previousFrequency = 0.0f;
 	for (const auto& point : points)
 	{
@@ -597,8 +732,8 @@ bool SpectrumMatchFFTAudioProcessor::setSharedEQCurvePoints(const std::vector<Sh
 		previousFrequency = point.frequencyHz;
 	}
 
-	m_sharedEQCurve->setPoints(points);
-	storeSharedEQCurvePointsInState(points);
+	m_sharedEQCurve->setPoints(points, filterSettings);
+	storeSharedEQCurvePointsInState(points, filterSettings);
 	return true;
 }
 
@@ -633,8 +768,9 @@ void SpectrumMatchFFTAudioProcessor::getStateInformation (juce::MemoryBlock& des
 	for (auto& spectrumProcessor : m_spectrumMatchFFT)
 		spectrumProcessor->saveSpectrumsToState();
 	std::vector<SharedEQCurvePoint> sharedEQPoints;
-	copySharedEQCurvePoints(sharedEQPoints);
-	storeSharedEQCurvePointsInState(sharedEQPoints);
+	ManualSpectrumFilterSettings sharedFilterSettings;
+	copySharedEQCurvePoints(sharedEQPoints, sharedFilterSettings);
+	storeSharedEQCurvePointsInState(sharedEQPoints, sharedFilterSettings);
 	auto state = apvts.copyState();
 	std::unique_ptr<juce::XmlElement> xml(state.createXml());
 	copyXmlToBinary(*xml, destData);
@@ -654,11 +790,13 @@ void SpectrumMatchFFTAudioProcessor::setStateInformation (const void* data, int 
 		}
 
 		std::vector<ManualSpectrumPoint> manualPoints;
-		if (copyManualSpectrumPoints(manualPoints))
-			setManualSpectrumPoints(manualPoints, true);
+		ManualSpectrumFilterSettings manualFilterSettings;
+		if (copyManualSpectrumPoints(manualPoints, manualFilterSettings))
+			setManualSpectrumPoints(manualPoints, manualFilterSettings, true);
 		std::vector<SharedEQCurvePoint> sharedEQPoints;
-		if (copySharedEQCurvePointsFromState(sharedEQPoints))
-			setSharedEQCurvePoints(sharedEQPoints);
+		ManualSpectrumFilterSettings sharedFilterSettings;
+		if (copySharedEQCurvePointsFromState(sharedEQPoints, sharedFilterSettings))
+			setSharedEQCurvePoints(sharedEQPoints, sharedFilterSettings);
 	}
 }
 
