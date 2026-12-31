@@ -48,13 +48,14 @@ class SharedEQCurveResource
 {
 public:
 	static constexpr size_t curveSampleCount = 2049;
-	static constexpr size_t fftBinCount = zazzDSP::SpectrumMatchFFT::defaultFFTSize / 2 + 1;
+	static constexpr size_t fftBinCount = zazzDSP::SpectrumMatchFFT::maximumBinCount;
+	static constexpr size_t fftSizeCount = 6;
 
 	bool setPoints(const std::vector<SharedEQCurvePoint>& points, const ManualSpectrumFilterSettings& filterSettings,
 		double sampleRate);
 	bool copyPoints(std::vector<SharedEQCurvePoint>& points, ManualSpectrumFilterSettings& filterSettings) const;
 	bool copyCurve(std::array<float, curveSampleCount>& curveDb,
-		std::array<float, fftBinCount>& binSpecificGainDb, bool& active,
+		std::array<float, fftBinCount>& binSpecificGainDb, int fftSize, bool& active,
 		ManualSpectrumFilterSettings& filterSettings) const;
 	unsigned int getRevision() const noexcept { return m_revision.load(std::memory_order_acquire); }
 
@@ -62,8 +63,12 @@ private:
 	mutable juce::CriticalSection m_pointsLock;
 	std::vector<SharedEQCurvePoint> m_points;
 	ManualSpectrumFilterSettings m_filterSettings;
+	std::atomic<float> m_highPassFrequencyHz{ 20.0f };
+	std::atomic<int> m_highPassSlopeDbPerOctave{ 0 };
+	std::atomic<float> m_lowPassFrequencyHz{ 20000.0f };
+	std::atomic<int> m_lowPassSlopeDbPerOctave{ 0 };
 	std::array<std::atomic<float>, curveSampleCount> m_curveDb{};
-	std::array<std::atomic<float>, fftBinCount> m_binSpecificGainDb{};
+	std::array<std::array<std::atomic<float>, fftBinCount>, fftSizeCount> m_binSpecificGainDb{};
 	double m_sampleRate = 0.0;
 	std::atomic<bool> m_active{ false };
 	std::atomic<unsigned int> m_sequence{ 0 };
@@ -71,7 +76,9 @@ private:
 };
 
 //==============================================================================
-class SpectrumMatchFFTAudioProcessor  : public juce::AudioProcessor
+class SpectrumMatchFFTAudioProcessor  : public juce::AudioProcessor,
+                                                    public juce::AudioProcessorValueTreeState::Listener,
+                                                    private juce::AsyncUpdater
                             #if JucePlugin_Enable_ARA
                              , public juce::AudioProcessorARAExtension
                             #endif
@@ -185,8 +192,12 @@ public:
 
 	using APVTS = juce::AudioProcessorValueTreeState;
 	static APVTS::ParameterLayout createParameterLayout(size_t instanceCount = DEFAULT_MATCH_INSTANCES);
+	static juce::String getFFTSizeParameterID() { return "FFTSize"; }
 
 private:
+	void parameterChanged(const juce::String& parameterID, float newValue) override;
+	void handleAsyncUpdate() override;
+	void applyFFTSize(int fftSize, bool preserveStoredSpectrums = true);
 	const size_t m_numMatchInstances;
 
 public:
@@ -216,18 +227,17 @@ private:
 		const ManualSpectrumFilterSettings& filterSettings);
 
 	std::vector<std::unique_ptr<zazzDSP::SpectrumMatchFFT>> m_spectrumMatchFFT;
+	std::atomic<float>* m_fftSizeParameter = nullptr;
+	int m_currentFFTSize = zazzDSP::SpectrumMatchFFT::defaultFFTSize;
 	juce::SharedResourcePointer<SharedEQCurveResource> m_sharedEQCurve;
 	std::vector<float> m_sharedEQRuntime;
 	bool m_hasSharedEQ = false;
 	bool m_sharedEQRuntimeNeedsUpdate = true;
 	unsigned int m_lastSharedEQCurveRevision = 0;
 
-	std::array<SpectrumMatchFFTApply, N_CHANNELS> m_spectrumApply{
-		SpectrumMatchFFTApply(zazzDSP::SpectrumMatchFFT::defaultFFTSize),
-		SpectrumMatchFFTApply(zazzDSP::SpectrumMatchFFT::defaultFFTSize)
-	};
+	std::array<std::unique_ptr<SpectrumMatchFFTApply>, N_CHANNELS> m_spectrumApply;
 
-	static constexpr size_t spectrumBinCount = zazzDSP::SpectrumMatchFFT::defaultFFTSize / 2 + 1;
+	static constexpr size_t spectrumBinCount = zazzDSP::SpectrumMatchFFT::maximumBinCount;
 	static const juce::Identifier manualSpectrumStateID;
 	static const juce::Identifier sharedEQCurveStateID;
 	std::vector<std::array<juce::AudioParameterBool*, static_cast<size_t>(SpectrumSlot::COUNT)>> m_learnSpectrumButtons;

@@ -300,7 +300,8 @@ SpectrumMatchFFTInstanceEditor::SpectrumMatchFFTInstanceEditor(SpectrumMatchFFTA
 	};
 
 
-	m_sourceTargetSpectrumCurveComponent.setFFTSize(audioProcessor.getFFTSize());
+	m_displayFFTSize = audioProcessor.getFFTSize();
+	m_sourceTargetSpectrumCurveComponent.setFFTSize(m_displayFFTSize);
 	m_sourceTargetSpectrumCurveComponent.setSampleRate(audioProcessor.getSampleRate());
 	m_sourceTargetSpectrumCurveComponent.setMagnitudeRangeDb(-80.0f, -12.0f);
 
@@ -319,6 +320,15 @@ SpectrumMatchFFTInstanceEditor::~SpectrumMatchFFTInstanceEditor()
 //==============================================================================
 void SpectrumMatchFFTInstanceEditor::timerCallback()
 {
+	if (m_displayFFTSize != spectrumProcessor.getFFTSize())
+	{
+		m_displayFFTSize = spectrumProcessor.getFFTSize();
+		m_sourceTargetSpectrumCurveComponent.setFFTSize(m_displayFFTSize);
+		m_sourceTargetSpectrumCurveComponent.setSampleRate(audioProcessor.getSampleRate());
+		m_filterSpectrumComponent.setFFTSize(m_displayFFTSize);
+		m_filterSpectrumComponent.setSampleRate(audioProcessor.getSampleRate());
+	}
+
 	spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::RuntimeSourceA, m_sourceSpectrumAView);
 	spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::RuntimeSourceB, m_sourceSpectrumBView);
 	spectrumProcessor.copySpectrumSnapshot(zazzDSP::SpectrumMatchFFT::SpectrumSnapshot::RuntimeSourceC, m_sourceSpectrumCView);
@@ -524,13 +534,21 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
 	: juce::AudioProcessorEditor(&processor),
 	  m_audioProcessor(processor),
 	  m_pluginLabel("zazz::SpectrumMatchFFT"),
-	  m_finalSpectrumGroupLabel("Final Filter Curve")
+	  m_finalSpectrumGroupLabel("Final Filter Curve"),
+	  m_fftSizeLabel("FFT Size", "FFT Size")
 {
 	addAndMakeVisible(m_pluginLabel);
+	addAndMakeVisible(m_fftSizeLabel);
+	m_fftSizeComboBox.addItemList({ "512", "1024", "2048", "4096", "8192", "16384" }, 1);
+	addAndMakeVisible(m_fftSizeComboBox);
+	m_fftSizeLabel.setJustificationType(juce::Justification::centredRight);
+	m_fftSizeAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
+		valueTreeState, SpectrumMatchFFTAudioProcessor::getFFTSizeParameterID(), m_fftSizeComboBox);
 	addAndMakeVisible(m_finalSpectrumGroupLabel);
 	addAndMakeVisible(m_finalSpectrumComponent);
 	addAndMakeVisible(m_tabs);
-	m_finalSpectrumComponent.setFFTSize(processor.getFFTSize());
+	m_displayFFTSize = processor.getFFTSize();
+	m_finalSpectrumComponent.setFFTSize(m_displayFFTSize);
 	m_finalSpectrumComponent.setSampleRate(processor.getSampleRate());
 	m_finalSpectrumComponent.setMagnitudeRangeDb(-24.0f, 24.0f);
 	m_manualSpectrumComponent.setFFTSize(processor.getFFTSize());
@@ -584,7 +602,7 @@ SpectrumMatchFFTAudioProcessorEditor::SpectrumMatchFFTAudioProcessorEditor(
 	setResizable(true, true);
 	const int pixelSize = 30;
 	const int canvasWidth = SpectrumMatchFFTInstanceEditor::CANVAS_WIDTH * pixelSize;
-	const int canvasHeight = (zazzGUI::PLUGIN_NAME_HEIGHT + zazzGUI::GROUP_LABEL_HEIGHT + zazzGUI::SPECTRUM_HEIGHT + zazzGUI::FOOTER_HEIGHT + zazzGUI::TAB_HEADER_HEIGHT + SpectrumMatchFFTInstanceEditor::CANVAS_HEIGHT) * pixelSize;
+	const int canvasHeight = (zazzGUI::PLUGIN_NAME_HEIGHT + zazzGUI::GROUP_LABEL_HEIGHT + zazzGUI::SPECTRUM_HEIGHT + zazzGUI::TAB_HEADER_HEIGHT + SpectrumMatchFFTInstanceEditor::CANVAS_HEIGHT + SHARED_PARAMS_HEIGHT) * pixelSize;
 	setSize(canvasWidth, canvasHeight);
 	if (auto* constrainer = getConstrainer())
 	{
@@ -603,6 +621,17 @@ SpectrumMatchFFTAudioProcessorEditor::~SpectrumMatchFFTAudioProcessorEditor()
 
 void SpectrumMatchFFTAudioProcessorEditor::timerCallback()
 {
+	if (m_displayFFTSize != m_audioProcessor.getFFTSize())
+	{
+		m_displayFFTSize = m_audioProcessor.getFFTSize();
+		m_finalSpectrumComponent.setFFTSize(m_displayFFTSize);
+		m_finalSpectrumComponent.setSampleRate(m_audioProcessor.getSampleRate());
+		m_manualSpectrumComponent.setFFTSize(m_displayFFTSize);
+		m_manualSpectrumComponent.setSampleRate(m_audioProcessor.getSampleRate());
+		m_sharedEQCurveComponent.setFFTSize(m_displayFFTSize);
+		m_sharedEQCurveComponent.setSampleRate(m_audioProcessor.getSampleRate());
+	}
+
 	const auto manualSpectrumRevision = m_audioProcessor.getManualSpectrumRevision();
 	if (manualSpectrumRevision != m_manualSpectrumRevision)
 	{
@@ -695,17 +724,31 @@ void SpectrumMatchFFTAudioProcessorEditor::paint(juce::Graphics& graphics)
 void SpectrumMatchFFTAudioProcessorEditor::resized()
 {
 	const int pixelSize = getWidth() / SpectrumMatchFFTInstanceEditor::CANVAS_WIDTH;
-
-	const int headerHeight = zazzGUI::PLUGIN_NAME_HEIGHT * pixelSize;
-	m_pluginLabel.setBounds(0, 0, getWidth(), headerHeight);
-
+	const int width = getWidth();
+	
+	const int pluginNameHeight = zazzGUI::PLUGIN_NAME_HEIGHT * pixelSize;
+	const int spectrumMatchHeight = SpectrumMatchFFTInstanceEditor::CANVAS_HEIGHT * pixelSize;
 	const int groupLabelHeight = zazzGUI::GROUP_LABEL_HEIGHT * pixelSize;
-	m_finalSpectrumGroupLabel.setBounds(0, headerHeight, getWidth(), groupLabelHeight);
+	const int spectrumHeight = zazzGUI::SPECTRUM_HEIGHT * pixelSize;
+	const int sharedParamsHeight = SHARED_PARAMS_HEIGHT * pixelSize;
 
-	const int finalSpectrumHeight = zazzGUI::SPECTRUM_HEIGHT * pixelSize;
-	m_finalSpectrumComponent.setBounds(pixelSize, headerHeight + groupLabelHeight, getWidth() - pixelSize - pixelSize, finalSpectrumHeight);
+	const int column1 = 0;
+	const int column2 = column1 + pluginNameHeight;
+	const int column3 = column2 + spectrumMatchHeight + pixelSize;
+	const int column4 = column3 + groupLabelHeight;
+	const int column5 = column4 + spectrumHeight + pixelSize;
 
-	const int footerHeight = zazzGUI::FOOTER_HEIGHT * pixelSize;
+	m_pluginLabel.setSize(width, pluginNameHeight);
+	m_tabs.setSize(width, spectrumMatchHeight);
+	m_finalSpectrumGroupLabel.setSize(width, groupLabelHeight);
+	m_finalSpectrumComponent.setSize(width - pixelSize - pixelSize, spectrumHeight);
+	m_fftSizeLabel.setSize(pixelSize * 2, pixelSize);
+	m_fftSizeComboBox.setSize(pixelSize * 3, pixelSize);
 
-	m_tabs.setBounds(0, headerHeight + groupLabelHeight + finalSpectrumHeight + footerHeight, getWidth(), getHeight() - headerHeight - groupLabelHeight - finalSpectrumHeight - footerHeight);
+	m_pluginLabel.setTopLeftPosition(0, column1);
+	m_tabs.setTopLeftPosition(0, column2);
+	m_finalSpectrumGroupLabel.setTopLeftPosition(0, column3);
+	m_finalSpectrumComponent.setTopLeftPosition(pixelSize, column4);
+	m_fftSizeLabel.setTopRightPosition(width - pixelSize * 4, column5);
+	m_fftSizeComboBox.setTopRightPosition(width - pixelSize, column5);
 }

@@ -53,6 +53,7 @@ private:
 	zazzDSP::SpectrumMatchFFT& spectrumProcessor;
 	juce::AudioProcessorValueTreeState& valueTreeState;
 	const size_t m_instanceIndex;
+	int m_displayFFTSize = 0;
 
 	zazzGUI::GroupLabel m_spectrumGroupLabel;
 	zazzGUI::GroupLabel m_spectrumDiffGroupLabel;
@@ -107,6 +108,8 @@ public:
 	void paint(juce::Graphics&) override;
 	void resized() override;
 
+	static const int SHARED_PARAMS_HEIGHT = 3;
+
 private:
 	void timerCallback() override;
 
@@ -120,6 +123,10 @@ private:
 	SingleSpectrumCurveComponent m_finalSpectrumComponent;
 	ManualSpectrumCurveComponent m_manualSpectrumComponent;
 	ManualSpectrumCurveComponent m_sharedEQCurveComponent;
+	juce::Label m_fftSizeLabel;
+	juce::ComboBox m_fftSizeComboBox;
+	std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> m_fftSizeAttachment;
+	int m_displayFFTSize = 0;
 	juce::TabbedComponent m_tabs{ juce::TabbedButtonBar::TabsAtTop };
 
 	JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SpectrumMatchFFTAudioProcessorEditor)

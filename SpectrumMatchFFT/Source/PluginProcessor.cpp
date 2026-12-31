@@ -26,6 +26,15 @@
 const juce::Identifier SpectrumMatchFFTAudioProcessor::manualSpectrumStateID("ManualSpectrum");
 const juce::Identifier SpectrumMatchFFTAudioProcessor::sharedEQCurveStateID("SharedEQCurve");
 
+namespace
+{
+	int fftSizeForChoice(int choice)
+	{
+		static constexpr int fftSizes[] = { 512, 1024, 2048, 4096, 8192, 16384 };
+		return fftSizes[juce::jlimit(0, 5, choice)];
+	}
+}
+
 bool SharedEQCurveResource::setPoints(const std::vector<SharedEQCurvePoint>& points,
 	const ManualSpectrumFilterSettings& filterSettings, double sampleRate)
 {
@@ -44,10 +53,14 @@ bool SharedEQCurveResource::setPoints(const std::vector<SharedEQCurvePoint>& poi
 	if (unchanged)
 		return false;
 
+	m_sequence.fetch_add(1, std::memory_order_acq_rel);
 	m_points = points;
 	m_filterSettings = filterSettings;
+	m_highPassFrequencyHz.store(filterSettings.highPassFrequencyHz, std::memory_order_relaxed);
+	m_highPassSlopeDbPerOctave.store(filterSettings.highPassSlopeDbPerOctave, std::memory_order_relaxed);
+	m_lowPassFrequencyHz.store(filterSettings.lowPassFrequencyHz, std::memory_order_relaxed);
+	m_lowPassSlopeDbPerOctave.store(filterSettings.lowPassSlopeDbPerOctave, std::memory_order_relaxed);
 	m_sampleRate = sampleRate;
-	m_sequence.fetch_add(1, std::memory_order_acq_rel);
 	m_active.store(!points.empty() || filterSettings.highPassSlopeDbPerOctave > 0
 		|| filterSettings.lowPassSlopeDbPerOctave > 0, std::memory_order_relaxed);
 	constexpr float minimumFrequency = 20.0f;
@@ -60,20 +73,25 @@ bool SharedEQCurveResource::setPoints(const std::vector<SharedEQCurvePoint>& poi
 		if (!point.controlsFftBins)
 			interpolatedPoints.push_back(&point);
 	}
-	for (size_t bin = 0; bin < fftBinCount; ++bin)
-		m_binSpecificGainDb[bin].store(-1000.0f, std::memory_order_relaxed);
-	const float binFrequency = static_cast<float>(sampleRate / zazzDSP::SpectrumMatchFFT::defaultFFTSize);
-	for (const auto& point : points)
+	for (size_t fftSizeIndex = 0; fftSizeIndex < fftSizeCount; ++fftSizeIndex)
 	{
-		if (!point.controlsFftBins)
-			continue;
-		const int centerBin = static_cast<int>(std::round(point.frequencyHz / binFrequency));
-		int firstBin = centerBin - (point.widthBins - 1) / 2;
-		firstBin = juce::jmax(0, firstBin);
-		if (firstBin + point.widthBins > static_cast<int>(fftBinCount))
-			firstBin = static_cast<int>(fftBinCount) - point.widthBins;
-		for (int bin = firstBin; bin < firstBin + point.widthBins; ++bin)
-			m_binSpecificGainDb[static_cast<size_t>(bin)].store(point.gainDb, std::memory_order_relaxed);
+		const int fftSize = 512 << fftSizeIndex;
+		const int numBins = fftSize / 2 + 1;
+		const float binFrequency = static_cast<float>(sampleRate / fftSize);
+		for (size_t bin = 0; bin < fftBinCount; ++bin)
+			m_binSpecificGainDb[fftSizeIndex][bin].store(-1000.0f, std::memory_order_relaxed);
+		for (const auto& point : points)
+		{
+			if (!point.controlsFftBins)
+				continue;
+			const int widthBins = std::min(point.widthBins, numBins);
+			const int centerBin = static_cast<int>(std::round(point.frequencyHz / binFrequency));
+			int firstBin = juce::jmax(0, centerBin - (widthBins - 1) / 2);
+			if (firstBin + widthBins > numBins)
+				firstBin = numBins - widthBins;
+			for (int bin = firstBin; bin < firstBin + widthBins; ++bin)
+				m_binSpecificGainDb[fftSizeIndex][static_cast<size_t>(bin)].store(point.gainDb, std::memory_order_relaxed);
+		}
 	}
 	for (size_t sample = 0; sample < curveSampleCount; ++sample)
 	{
@@ -115,7 +133,7 @@ bool SharedEQCurveResource::copyPoints(std::vector<SharedEQCurvePoint>& points,
 }
 
 bool SharedEQCurveResource::copyCurve(std::array<float, curveSampleCount>& curveDb,
-	std::array<float, fftBinCount>& binSpecificGainDb, bool& active,
+	std::array<float, fftBinCount>& binSpecificGainDb, int fftSize, bool& active,
 	ManualSpectrumFilterSettings& filterSettings) const
 {
 	const auto sequence = m_sequence.load(std::memory_order_acquire);
@@ -123,11 +141,20 @@ bool SharedEQCurveResource::copyCurve(std::array<float, curveSampleCount>& curve
 		return false;
 
 	active = m_active.load(std::memory_order_relaxed);
-	filterSettings = m_filterSettings;
+	filterSettings.highPassFrequencyHz = m_highPassFrequencyHz.load(std::memory_order_relaxed);
+	filterSettings.highPassSlopeDbPerOctave = m_highPassSlopeDbPerOctave.load(std::memory_order_relaxed);
+	filterSettings.lowPassFrequencyHz = m_lowPassFrequencyHz.load(std::memory_order_relaxed);
+	filterSettings.lowPassSlopeDbPerOctave = m_lowPassSlopeDbPerOctave.load(std::memory_order_relaxed);
 	for (size_t sample = 0; sample < curveSampleCount; ++sample)
 		curveDb[sample] = m_curveDb[sample].load(std::memory_order_relaxed);
-	for (size_t bin = 0; bin < fftBinCount; ++bin)
-		binSpecificGainDb[bin] = m_binSpecificGainDb[bin].load(std::memory_order_relaxed);
+	binSpecificGainDb.fill(std::numeric_limits<float>::quiet_NaN());
+	const auto fftSizeIndex = static_cast<size_t>(std::log2(static_cast<float>(fftSize / 512)));
+	if (fftSizeIndex >= fftSizeCount || (512 << fftSizeIndex) != fftSize)
+		return false;
+	const int numBins = fftSize / 2 + 1;
+	for (int bin = 0; bin < numBins; ++bin)
+		binSpecificGainDb[static_cast<size_t>(bin)] =
+			m_binSpecificGainDb[fftSizeIndex][static_cast<size_t>(bin)].load(std::memory_order_relaxed);
 	return sequence == m_sequence.load(std::memory_order_acquire);
 }
 
@@ -154,10 +181,14 @@ SpectrumMatchFFTAudioProcessor::SpectrumMatchFFTAudioProcessor(size_t matchInsta
 #endif
 {
 	jassert(matchInstanceCount > 0);
+	m_fftSizeParameter = apvts.getRawParameterValue(getFFTSizeParameterID());
+	const int initialFFTSize = zazzDSP::SpectrumMatchFFT::defaultFFTSize;
 	m_spectrumMatchFFT.reserve(m_numMatchInstances);
 	for (size_t instanceIndex = 0; instanceIndex < m_numMatchInstances; ++instanceIndex)
 		m_spectrumMatchFFT.push_back(std::make_unique<zazzDSP::SpectrumMatchFFT>(
-			zazzDSP::SpectrumMatchFFT::defaultFFTSize, apvts.state, instanceIndex));
+			initialFFTSize, apvts.state, instanceIndex));
+	for (auto& spectrumApply : m_spectrumApply)
+		spectrumApply = std::make_unique<SpectrumMatchFFTApply>(initialFFTSize);
 	m_learnSpectrumButtons.resize(m_numMatchInstances);
 	m_parameters.resize(m_numMatchInstances);
 
@@ -173,13 +204,17 @@ SpectrumMatchFFTAudioProcessor::SpectrumMatchFFTAudioProcessor(size_t matchInsta
 				apvts.getParameter(getLearnParameterID(slot, instanceIndex)));
 		}
 	}
-	m_summedFilterSpectrum.resize(spectrumBinCount);
-	m_manualSpectrumRuntime.resize(spectrumBinCount, 1.0f);
-	m_sharedEQRuntime.resize(spectrumBinCount, 1.0f);
+	const auto initialBinCount = static_cast<size_t>(initialFFTSize / 2 + 1);
+	m_summedFilterSpectrum.resize(initialBinCount, 1.0f);
+	m_manualSpectrumRuntime.resize(initialBinCount, 1.0f);
+	m_sharedEQRuntime.resize(initialBinCount, 1.0f);
+	apvts.addParameterListener(getFFTSizeParameterID(), this);
 }
 
 SpectrumMatchFFTAudioProcessor::~SpectrumMatchFFTAudioProcessor()
 {
+	apvts.removeParameterListener(getFFTSizeParameterID(), this);
+	cancelPendingUpdate();
 }
 
 //==============================================================================
@@ -251,7 +286,7 @@ void SpectrumMatchFFTAudioProcessor::prepareToPlay (double sampleRate, int sampl
 
 	const int sr = static_cast<int>(sampleRate);
 	for (auto& spectrumApply : m_spectrumApply)
-		spectrumApply.init(sr);
+		spectrumApply->init(sr);
 	m_sharedEQRuntimeNeedsUpdate = true;
 
 	std::vector<ManualSpectrumPoint> manualPoints;
@@ -281,7 +316,61 @@ void SpectrumMatchFFTAudioProcessor::prepareToPlay (double sampleRate, int sampl
 void SpectrumMatchFFTAudioProcessor::releaseResources()
 {
 	for (auto& spectrumApply : m_spectrumApply)
-		spectrumApply.reset();
+		spectrumApply->reset();
+}
+
+void SpectrumMatchFFTAudioProcessor::parameterChanged(const juce::String& parameterID, float newValue)
+{
+	juce::ignoreUnused(newValue);
+	if (parameterID == getFFTSizeParameterID())
+		triggerAsyncUpdate();
+}
+
+void SpectrumMatchFFTAudioProcessor::handleAsyncUpdate()
+{
+	if (m_fftSizeParameter != nullptr)
+		applyFFTSize(fftSizeForChoice(static_cast<int>(std::lround(m_fftSizeParameter->load()))));
+}
+
+void SpectrumMatchFFTAudioProcessor::applyFFTSize(int fftSize, bool preserveStoredSpectrums)
+{
+	if (fftSize == m_currentFFTSize)
+		return;
+	if (!juce::isPowerOfTwo(fftSize) || fftSize < 512
+		|| fftSize > zazzDSP::SpectrumMatchFFT::maximumFFTSize)
+		return;
+
+	suspendProcessing(true);
+	for (auto& spectrumProcessor : m_spectrumMatchFFT)
+		spectrumProcessor->setFFTSize(fftSize, preserveStoredSpectrums);
+	m_currentFFTSize = fftSize;
+	const auto binCount = static_cast<size_t>(fftSize / 2 + 1);
+	const int sampleRate = static_cast<int>(getSampleRate());
+	for (auto& spectrumApply : m_spectrumApply)
+	{
+		spectrumApply = std::make_unique<SpectrumMatchFFTApply>(fftSize);
+		spectrumApply->init(sampleRate);
+	}
+	m_summedFilterSpectrum.assign(binCount, 1.0f);
+	m_manualSpectrumRuntime.assign(binCount, 1.0f);
+	m_sharedEQRuntime.assign(binCount, 1.0f);
+	m_manualSpectrumSnapshotSize.store(0, std::memory_order_release);
+	m_summedFilterSpectrumSnapshotSize.store(0, std::memory_order_release);
+	m_hasManualSpectrum = false;
+	m_hasSharedEQ = false;
+	m_sharedEQRuntimeNeedsUpdate = true;
+	m_lastSharedEQCurveRevision = 0;
+	setLatencySamples(fftSize);
+
+	std::vector<ManualSpectrumPoint> manualPoints;
+	ManualSpectrumFilterSettings manualFilterSettings;
+	if (copyManualSpectrumPoints(manualPoints, manualFilterSettings))
+		setManualSpectrumPoints(manualPoints, manualFilterSettings, true);
+	std::vector<SharedEQCurvePoint> sharedEQPoints;
+	ManualSpectrumFilterSettings sharedFilterSettings;
+	if (copySharedEQCurvePointsFromState(sharedEQPoints, sharedFilterSettings))
+		setSharedEQCurvePoints(sharedEQPoints, sharedFilterSettings);
+	suspendProcessing(false);
 }
 
 #ifndef JucePlugin_PreferredChannelConfigurations
@@ -338,16 +427,13 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 	const auto manualSpectrumSequence = m_manualSpectrumSnapshotSequence.load(std::memory_order_acquire);
 	if ((manualSpectrumSequence & 1u) == 0 && manualSpectrumSequence != m_lastManualSpectrumSnapshotSequence)
 	{
-		std::array<float, spectrumBinCount> manualSpectrumSnapshot{};
 		const auto manualSpectrumSize = m_manualSpectrumSnapshotSize.load(std::memory_order_relaxed);
-		for (size_t bin = 0; bin < manualSpectrumSize; ++bin)
-			manualSpectrumSnapshot[bin] = m_manualSpectrumSnapshot[bin].load(std::memory_order_relaxed);
-
 		if (manualSpectrumSequence == m_manualSpectrumSnapshotSequence.load(std::memory_order_acquire))
 		{
-			if (manualSpectrumSize != 0)
-				std::copy(manualSpectrumSnapshot.begin(), manualSpectrumSnapshot.end(), m_manualSpectrumRuntime.begin());
-			m_hasManualSpectrum = manualSpectrumSize != 0;
+			if (manualSpectrumSize != 0 && manualSpectrumSize == m_manualSpectrumRuntime.size())
+				for (size_t bin = 0; bin < manualSpectrumSize; ++bin)
+					m_manualSpectrumRuntime[bin] = m_manualSpectrumSnapshot[bin].load(std::memory_order_relaxed);
+			m_hasManualSpectrum = manualSpectrumSize != 0 && manualSpectrumSize == m_manualSpectrumRuntime.size();
 			m_lastManualSpectrumSnapshotSequence = manualSpectrumSequence;
 		}
 	}
@@ -359,7 +445,7 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 		std::array<float, SharedEQCurveResource::fftBinCount> sharedBinSpecificGainDb{};
 		bool sharedCurveActive = false;
 		ManualSpectrumFilterSettings sharedFilterSettings;
-		if (m_sharedEQCurve->copyCurve(sharedCurveDb, sharedBinSpecificGainDb,
+		if (m_sharedEQCurve->copyCurve(sharedCurveDb, sharedBinSpecificGainDb, getFFTSize(),
 			sharedCurveActive, sharedFilterSettings)
 			&& sharedEQRevision == m_sharedEQCurve->getRevision())
 		{
@@ -372,7 +458,7 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 				const double sampleRate = getSampleRate() > 0.0 ? getSampleRate() : 48000.0;
 				for (size_t bin = 0; bin < m_sharedEQRuntime.size(); ++bin)
 				{
-					const float frequency = static_cast<float>(bin * sampleRate / zazzDSP::SpectrumMatchFFT::defaultFFTSize);
+					const float frequency = static_cast<float>(bin * sampleRate / getFFTSize());
 					float gainDb = 0.0f;
 					if (frequency > minimumFrequency && frequency < maximumFrequency)
 					{
@@ -450,7 +536,7 @@ void SpectrumMatchFFTAudioProcessor::processBlock (juce::AudioBuffer<float>& buf
 		for (int channel = 0; channel < channels; ++channel)
 		{
 			auto* channelBuffer = buffer.getWritePointer(channel);
-			auto& spectrumApply = m_spectrumApply[static_cast<size_t>(channel)];
+			auto& spectrumApply = *m_spectrumApply[static_cast<size_t>(channel)];
 			spectrumApply.set(m_summedFilterSpectrum);
 			spectrumApply.processBlock(channelBuffer, samples, false);
 		}
@@ -474,23 +560,19 @@ bool SpectrumMatchFFTAudioProcessor::setManualSpectrumPoints(const std::vector<M
 		return false;
 
 	const double sampleRate = getSampleRate() > 0.0 ? getSampleRate() : 48000.0;
-	const float binFrequency = static_cast<float>(sampleRate / zazzDSP::SpectrumMatchFFT::defaultFFTSize);
-	const int totalBinCount = static_cast<int>(spectrumBinCount);
+	const float binFrequency = static_cast<float>(sampleRate / getFFTSize());
+	const int totalBinCount = getNumBins();
 	float previousFrequency = 0.0f;
 	for (const auto& point : points)
 	{
 		if (!std::isfinite(point.frequencyHz) || !std::isfinite(point.gainDb)
 			|| point.frequencyHz < minimumFrequency || point.frequencyHz > maximumFrequency
 			|| point.gainDb < minimumGainDb || point.gainDb > maximumGainDb
-			|| point.frequencyHz <= previousFrequency || point.widthBins < 1 || point.widthBins > totalBinCount)
+			|| point.frequencyHz <= previousFrequency || point.widthBins < 1
+			|| point.widthBins > static_cast<int>(spectrumBinCount))
 			return false;
-		if (point.controlsFftBins)
-		{
-			const float binCenterFrequency = std::round(point.frequencyHz / binFrequency) * binFrequency;
-			if (std::abs(point.frequencyHz - binCenterFrequency) > binFrequency * 0.0001f
-				|| point.frequencyHz == minimumFrequency || point.frequencyHz == maximumFrequency)
-				return false;
-		}
+		if (point.controlsFftBins && (point.frequencyHz == minimumFrequency || point.frequencyHz == maximumFrequency))
+			return false;
 		previousFrequency = point.frequencyHz;
 	}
 
@@ -548,21 +630,21 @@ bool SpectrumMatchFFTAudioProcessor::setManualSpectrumPoints(const std::vector<M
 	for (const auto& point : points)
 		if (!point.controlsFftBins)
 			curvePoints.push_back(&point);
-	std::vector<float> binSpecificGainDb(spectrumBinCount, std::numeric_limits<float>::quiet_NaN());
+	std::vector<float> binSpecificGainDb(static_cast<size_t>(totalBinCount), std::numeric_limits<float>::quiet_NaN());
 	for (const auto& point : points)
 	{
 		if (!point.controlsFftBins)
 			continue;
+		const int widthBins = std::min(point.widthBins, totalBinCount);
 		const int centerBin = static_cast<int>(std::round(point.frequencyHz / binFrequency));
-		int firstBin = centerBin - (point.widthBins - 1) / 2;
-		firstBin = juce::jmax(0, firstBin);
-		if (firstBin + point.widthBins > static_cast<int>(spectrumBinCount))
-			firstBin = static_cast<int>(spectrumBinCount) - point.widthBins;
-		for (int bin = firstBin; bin < firstBin + point.widthBins; ++bin)
+		int firstBin = juce::jmax(0, centerBin - (widthBins - 1) / 2);
+		if (firstBin + widthBins > totalBinCount)
+			firstBin = totalBinCount - widthBins;
+		for (int bin = firstBin; bin < firstBin + widthBins; ++bin)
 			binSpecificGainDb[static_cast<size_t>(bin)] = point.gainDb;
 	}
 
-	std::vector<float> spectrum(spectrumBinCount, 1.0f);
+	std::vector<float> spectrum(static_cast<size_t>(totalBinCount), 1.0f);
 	for (size_t bin = 0; bin < spectrum.size(); ++bin)
 	{
 		const float frequency = static_cast<float>(bin) * binFrequency;
@@ -805,7 +887,7 @@ bool SpectrumMatchFFTAudioProcessor::setSharedEQCurvePoints(const std::vector<Sh
 		|| !validSlope(filterSettings.highPassSlopeDbPerOctave) || !validSlope(filterSettings.lowPassSlopeDbPerOctave))
 		return false;
 	const double sampleRate = getSampleRate() > 0.0 ? getSampleRate() : 48000.0;
-	const float binFrequency = static_cast<float>(sampleRate / zazzDSP::SpectrumMatchFFT::defaultFFTSize);
+	const float binFrequency = static_cast<float>(sampleRate / getFFTSize());
 	float previousFrequency = 0.0f;
 	for (const auto& point : points)
 	{
@@ -815,13 +897,8 @@ bool SpectrumMatchFFTAudioProcessor::setSharedEQCurvePoints(const std::vector<Sh
 			|| point.frequencyHz <= previousFrequency || point.widthBins < 1
 			|| point.widthBins > static_cast<int>(SharedEQCurveResource::fftBinCount))
 			return false;
-		if (point.controlsFftBins)
-		{
-			const float binCenterFrequency = std::round(point.frequencyHz / binFrequency) * binFrequency;
-			if (std::abs(point.frequencyHz - binCenterFrequency) > binFrequency * 0.0001f
-				|| point.frequencyHz == minimumFrequency || point.frequencyHz == maximumFrequency)
-				return false;
-		}
+		if (point.controlsFftBins && (point.frequencyHz == minimumFrequency || point.frequencyHz == maximumFrequency))
+			return false;
 		previousFrequency = point.frequencyHz;
 	}
 
@@ -877,10 +954,10 @@ void SpectrumMatchFFTAudioProcessor::setStateInformation (const void* data, int 
 	{
 		apvts.replaceState(juce::ValueTree::fromXml(*xmlState));
 		for (auto& spectrumProcessor : m_spectrumMatchFFT)
-		{
 			spectrumProcessor->setState(apvts.state);
+		applyFFTSize(fftSizeForChoice(static_cast<int>(std::lround(m_fftSizeParameter->load()))), false);
+		for (auto& spectrumProcessor : m_spectrumMatchFFT)
 			spectrumProcessor->loadSpectrumsFromState();
-		}
 
 		std::vector<ManualSpectrumPoint> manualPoints;
 		ManualSpectrumFilterSettings manualFilterSettings;
@@ -898,6 +975,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout SpectrumMatchFFTAudioProcess
 	APVTS::ParameterLayout layout;
 
 	using namespace juce;
+	layout.add(std::make_unique<juce::AudioParameterChoice>(getFFTSizeParameterID(), "FFT Size",
+		juce::StringArray{ "512", "1024", "2048", "4096", "8192", "16384" }, 3));
 
 	for (size_t instanceIndex = 0; instanceIndex < instanceCount; ++instanceIndex)
 	{

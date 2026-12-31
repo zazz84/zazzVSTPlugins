@@ -71,8 +71,8 @@ protected:
 		{
 			juce::Path path1;
 			bool previousPointInRange = false;
-			for (int i = m_firstBin; i < m_lastBin; i++)
-				appendSpectrumPoint(path1, mapX(i, area), spectrum1[i], area, previousPointInRange);
+			for (int i = m_firstBin; i < juce::jmin(m_lastBin, static_cast<int>(spectrum1.size())); i++)
+				appendSpectrumPoint(path1, mapX(i, area), spectrum1[static_cast<size_t>(i)], area, previousPointInRange);
 
 			g.setColour(juce::Colours::yellow);
 			g.strokePath(path1, juce::PathStrokeType(1.0f));
@@ -84,8 +84,8 @@ protected:
 		{
 			juce::Path path2;
 			bool previousPointInRange = false;
-			for (int i = m_firstBin; i < m_lastBin; i++)
-				appendSpectrumPoint(path2, mapX(i, area), spectrum2[i], area, previousPointInRange);
+			for (int i = m_firstBin; i < juce::jmin(m_lastBin, static_cast<int>(spectrum2.size())); i++)
+				appendSpectrumPoint(path2, mapX(i, area), spectrum2[static_cast<size_t>(i)], area, previousPointInRange);
 
 			g.setColour(juce::Colours::orange);
 			g.strokePath(path2, juce::PathStrokeType(1.0f));
@@ -97,8 +97,8 @@ protected:
 		{
 			juce::Path path3;
 			bool previousPointInRange = false;
-			for (int i = m_firstBin; i < m_lastBin; i++)
-				appendSpectrumPoint(path3, mapX(i, area), spectrum3[i], area, previousPointInRange);
+			for (int i = m_firstBin; i < juce::jmin(m_lastBin, static_cast<int>(spectrum3.size())); i++)
+				appendSpectrumPoint(path3, mapX(i, area), spectrum3[static_cast<size_t>(i)], area, previousPointInRange);
 
 			g.setColour(juce::Colours::cyan);
 			g.strokePath(path3, juce::PathStrokeType(1.0f));
@@ -110,8 +110,8 @@ protected:
 		{
 			juce::Path path4;
 			bool previousPointInRange = false;
-			for (int i = m_firstBin; i < m_lastBin; i++)
-				appendSpectrumPoint(path4, mapX(i, area), spectrum4[i], area, previousPointInRange);
+			for (int i = m_firstBin; i < juce::jmin(m_lastBin, static_cast<int>(spectrum4.size())); i++)
+				appendSpectrumPoint(path4, mapX(i, area), spectrum4[static_cast<size_t>(i)], area, previousPointInRange);
 
 			g.setColour(juce::Colours::white);
 			g.strokePath(path4, juce::PathStrokeType(1.0f));

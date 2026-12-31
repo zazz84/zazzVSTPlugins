@@ -41,6 +41,8 @@ namespace zazzDSP
 		};
 
 		static constexpr int defaultFFTSize = 4096;
+		static constexpr int maximumFFTSize = 16384;
+		static constexpr size_t maximumBinCount = static_cast<size_t>(maximumFFTSize / 2 + 1);
 		static constexpr size_t slotCount = static_cast<size_t>(SpectrumSlot::COUNT);
 		static constexpr size_t snapshotCount = static_cast<size_t>(SpectrumSnapshot::COUNT);
 
@@ -48,13 +50,10 @@ namespace zazzDSP
 			: m_fftSize(fftSizeInSamples),
 			  m_numBins(fftSizeInSamples / 2 + 1),
 			  m_state(std::move(state)),
-			  m_instanceIndex(instanceIndex),
-			  m_detectors{
-				  Detector(fftSizeInSamples), Detector(fftSizeInSamples),
-				  Detector(fftSizeInSamples), Detector(fftSizeInSamples)
-			  }
+			  m_instanceIndex(instanceIndex)
 		{
 			jassert(juce::isPowerOfTwo(fftSizeInSamples));
+			rebuildDetectors();
 			for (auto& spectrum : m_spectrums)
 				spectrum.reserve(static_cast<size_t>(m_numBins));
 			for (auto& spectrum : m_runtimeSpectrums)
@@ -67,18 +66,46 @@ namespace zazzDSP
 		int getLatencyInSamples() const { return m_fftSize; }
 		void setState(juce::ValueTree state) { m_state = std::move(state); }
 
+		bool setFFTSize(int fftSizeInSamples, bool preserveStoredSpectrums = true)
+		{
+			if (fftSizeInSamples == m_fftSize)
+				return false;
+			jassert(juce::isPowerOfTwo(fftSizeInSamples));
+			if (preserveStoredSpectrums)
+				saveSpectrumsToState();
+			m_fftSize = fftSizeInSamples;
+			m_numBins = fftSizeInSamples / 2 + 1;
+			rebuildDetectors();
+			for (auto& spectrum : m_spectrums)
+				spectrum.clear();
+			for (auto& spectrum : m_runtimeSpectrums)
+				spectrum.clear();
+			m_filterSpectrumRuntime.clear();
+			m_hasUpdated = false;
+			m_learnSpectrumLast.fill(false);
+			m_pendingLoadFlags.store(0, std::memory_order_release);
+			m_clearFlags.store(0, std::memory_order_release);
+			for (auto& mailbox : m_loadMailboxes)
+				mailbox.reset();
+			loadSpectrumsFromState(true);
+			for (size_t slotIndex = 0; slotIndex < slotCount; ++slotIndex)
+				m_spectrumSnapshots[static_cast<size_t>(SpectrumSnapshot::RuntimeSourceA) + slotIndex].publish({});
+			m_spectrumSnapshots[static_cast<size_t>(SpectrumSnapshot::RuntimeFilter)].publish({});
+			return true;
+		}
+
 		void prepare(double sampleRate)
 		{
 			m_sampleRate = sampleRate;
 			for (auto& detector : m_detectors)
-				detector.reset();
+				detector->reset();
 			m_hasUpdated = false;
 		}
 
 		void reset()
 		{
 			for (auto& detector : m_detectors)
-				detector.reset();
+				detector->reset();
 		}
 
 		bool loadSpectrumFromFile(SpectrumSlot slot, const std::vector<float>& spectrum)
@@ -94,7 +121,7 @@ namespace zazzDSP
 			return true;
 		}
 
-		void loadSpectrumsFromState()
+		void loadSpectrumsFromState(bool applyImmediately = false)
 		{
 			for (size_t slotIndex = 0; slotIndex < slotCount; ++slotIndex)
 			{
@@ -102,7 +129,14 @@ namespace zazzDSP
 				const auto propertyName = getSpectrumPropertyName(slot);
 				if (!m_state.hasProperty(propertyName))
 				{
-					loadSpectrumFromFile(slot, {});
+					if (applyImmediately)
+					{
+						m_spectrums[slotIndex].clear();
+						m_spectrumDirty[slotIndex] = true;
+						m_spectrumSnapshots[slotIndex].publish({});
+					}
+					else
+						loadSpectrumFromFile(slot, {});
 					continue;
 				}
 
@@ -112,7 +146,32 @@ namespace zazzDSP
 
 				std::vector<float> spectrum(block->getSize() / sizeof(float));
 				std::memcpy(spectrum.data(), block->getData(), block->getSize());
-				loadSpectrumFromFile(slot, spectrum);
+				if (spectrum.size() != static_cast<size_t>(m_numBins) && spectrum.size() >= 2
+					&& spectrum.size() <= maximumBinCount)
+				{
+					std::vector<float> resizedSpectrum(static_cast<size_t>(m_numBins));
+					for (int bin = 0; bin < m_numBins; ++bin)
+					{
+						const float sourcePosition = static_cast<float>(bin)
+							* static_cast<float>(spectrum.size() - 1) / static_cast<float>(m_numBins - 1);
+						const auto lowerBin = static_cast<size_t>(sourcePosition);
+						const auto upperBin = std::min(lowerBin + 1, spectrum.size() - 1);
+						resizedSpectrum[static_cast<size_t>(bin)] = juce::jmap(sourcePosition - static_cast<float>(lowerBin),
+							spectrum[lowerBin], spectrum[upperBin]);
+					}
+					spectrum = std::move(resizedSpectrum);
+				}
+				if (applyImmediately)
+				{
+					if (spectrum.size() != static_cast<size_t>(m_numBins))
+						continue;
+					m_spectrums[slotIndex] = std::move(spectrum);
+					m_spectrumDirty[slotIndex] = true;
+					m_spectrumSnapshots[slotIndex].publish(m_spectrums[slotIndex]);
+					writeSpectrumToState(slot, m_spectrums[slotIndex]);
+				}
+				else
+					loadSpectrumFromFile(slot, spectrum);
 			}
 		}
 
@@ -122,7 +181,8 @@ namespace zazzDSP
 			{
 				std::vector<float> spectrum;
 				copySpectrumSnapshot(static_cast<SpectrumSnapshot>(slotIndex), spectrum);
-				writeSpectrumToState(static_cast<SpectrumSlot>(slotIndex), spectrum);
+				if (!spectrum.empty())
+					writeSpectrumToState(static_cast<SpectrumSlot>(slotIndex), spectrum);
 			}
 		}
 
@@ -201,12 +261,12 @@ namespace zazzDSP
 						float monoSample = 0.0f;
 						for (int channel = 0; channel < numChannels; ++channel)
 							monoSample += buffer.getReadPointer(channel)[sample];
-						m_detectors[slotIndex].processSample(monoSample / static_cast<float>(numChannels));
+						m_detectors[slotIndex]->processSample(monoSample / static_cast<float>(numChannels));
 					}
 				}
 				else if (!learningStates[slotIndex] && m_learnSpectrumLast[slotIndex])
 				{
-					const auto* detectedSpectrum = m_detectors[slotIndex].getSpectrum();
+					const auto* detectedSpectrum = m_detectors[slotIndex]->getSpectrum();
 					auto& spectrum = m_spectrums[slotIndex];
 					spectrum.assign(detectedSpectrum, detectedSpectrum + m_numBins);
 					m_spectrumDirty[slotIndex] = true;
@@ -365,9 +425,11 @@ namespace zazzDSP
 		class SpectrumLoadMailbox
 		{
 		public:
+			void reset() { m_state.store(0, std::memory_order_release); }
+
 			bool submit(const std::vector<float>& spectrum)
 			{
-				if (spectrum.size() > defaultFFTSize / 2 + 1)
+				if (spectrum.size() > maximumBinCount)
 					return false;
 				unsigned char expectedState = 0;
 				if (!m_state.compare_exchange_strong(expectedState, 1, std::memory_order_acquire))
@@ -389,7 +451,7 @@ namespace zazzDSP
 			}
 
 		private:
-			std::array<float, defaultFFTSize / 2 + 1> m_values{};
+			std::array<float, maximumBinCount> m_values{};
 			size_t m_size = 0;
 			std::atomic<unsigned char> m_state{ 0 };
 		};
@@ -399,7 +461,7 @@ namespace zazzDSP
 		public:
 			void publish(const std::vector<float>& spectrum)
 			{
-				if (spectrum.size() > defaultFFTSize / 2 + 1)
+				if (spectrum.size() > maximumBinCount)
 					return;
 				m_sequence.fetch_add(1, std::memory_order_acq_rel);
 				for (size_t i = 0; i < spectrum.size(); ++i)
@@ -425,7 +487,7 @@ namespace zazzDSP
 			}
 
 		private:
-			std::array<std::atomic<float>, defaultFFTSize / 2 + 1> m_values{};
+			std::array<std::atomic<float>, maximumBinCount> m_values{};
 			std::atomic<size_t> m_size{ 0 };
 			std::atomic<unsigned int> m_sequence{ 0 };
 		};
@@ -590,12 +652,20 @@ namespace zazzDSP
 				magnitude *= volumeGain;
 		}
 
-		const int m_fftSize;
-		const int m_numBins;
+		void rebuildDetectors()
+		{
+			m_detectors.clear();
+			m_detectors.reserve(slotCount);
+			for (size_t index = 0; index < slotCount; ++index)
+				m_detectors.push_back(std::make_unique<Detector>(m_fftSize));
+		}
+
+		int m_fftSize;
+		int m_numBins;
 		juce::ValueTree m_state;
 		const size_t m_instanceIndex;
 		double m_sampleRate = 48000.0;
-		std::array<Detector, slotCount> m_detectors;
+		std::vector<std::unique_ptr<Detector>> m_detectors;
 		std::array<SpectrumLoadMailbox, slotCount> m_loadMailboxes;
 		std::atomic<unsigned int> m_pendingLoadFlags{ 0 };
 		std::atomic<unsigned int> m_clearFlags{ 0 };
